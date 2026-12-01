@@ -1,10 +1,12 @@
 """Policy checks do not measure detector accuracy."""
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from uav_project import RateController, checked_video, class_mapping, select_profile, open_result
+from uav.automation import RateController, select_profile
+from uav.detection import class_mapping
+from uav.sessions import checked_video
+from uav_project import open_result
 
 
 def profile(name="n.pt", size=640, ms=10, parameters=3, classes=("airplane", "bird"), ok=True):
@@ -66,10 +68,11 @@ class AutomationPolicyTests(unittest.TestCase):
 
     def test_recorded_video_processes_every_frame_and_can_choose_a_slower_validated_profile(self):
         fast = dict(profile("fast.pt"), validation_map50=0.2)
-        accurate = dict(profile("accurate.pt", ms=100), validation_map50=0.6)
+        accurate = dict(profile("accurate.pt", ms=100), validation_map50=0.22)
         recorded, stride, _ = select_profile([fast, accurate], 60, False, recorded=True)
         live, _, _ = select_profile([fast, accurate], 60, False)
         self.assertEqual((recorded["weights"], stride), ("accurate.pt", 1))
+        # live: the accurate model would analyse only 1 frame in 8, which costs more than its extra accuracy
         self.assertEqual(live["weights"], "fast.pt")
 
     def test_validated_profile_beats_unmeasured_model_size(self):

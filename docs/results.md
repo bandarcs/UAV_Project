@@ -1,0 +1,91 @@
+# Results
+
+All numbers were measured by the code in this repository on a 2-core virtual CPU without a GPU (cloud container). Test images and test videos come from scenes that were never used for training or model selection.
+
+## Training runs
+
+| Run | Data | Start | Image size | Epochs | Training time | Val mAP50 | Val mAP50-95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| H1 | Halmstad visible | COCO, 10 layers frozen | 512 | 6 | 39 min | 0.707 | 0.334 |
+| H3 | Halmstad visible | H1, all layers | 512 | 6 | 57 min | 0.757 | 0.359 |
+| H2 | Halmstad infrared | COCO | 320 | 10 | 50 min | 0.711 | 0.331 |
+
+The shipped visible model is **H3**, chosen on the validation split with the runtime detector settings at 512 px (mAP50 H1 0.648 vs H3 0.675; mAP50-95 H1 0.268 vs H3 0.296).
+
+## Validation profiles used by the Model Manager
+
+| Model | Size | mAP50 | mAP50-95 | small-object mAP50 |
+| --- | --- | --- | --- | --- |
+| halmstad_visible_yolo11n.pt | 416 | 0.625 | 0.260 | 0.652 |
+| halmstad_visible_yolo11n.pt | 512 | 0.675 | 0.296 | 0.622 |
+| halmstad_visible_yolo11n.pt | 640 | 0.696 | 0.324 | 0.652 |
+| halmstad_infrared_yolo11n.pt | 256 | 0.511 | 0.168 | 0.498 |
+| halmstad_infrared_yolo11n.pt | 320 | 0.571 | 0.224 | 0.574 |
+| halmstad_infrared_yolo11n.pt | 416 | 0.751 | 0.370 | 0.778 |
+
+## Test images
+
+P, R and F1 at the confidence that maximises F1; class-agnostic NMS at IoU 0.5, as in the running system.
+
+| Model | Test data | P | R | F1 | mAP50 | mAP50-95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| visible model (shipped) | halmstad_v @ 512 | 0.880 | 0.799 | 0.837 | 0.793 | 0.364 |
+| H1 visible | halmstad_v @ 512 | 0.813 | 0.785 | 0.799 | 0.752 | 0.348 |
+| infrared model | halmstad_ir @ 320 | 0.715 | 0.715 | 0.715 | 0.593 | 0.237 |
+| visible model | halmstad_ir @ 320 | 0.242 | 0.103 | 0.144 | 0.023 | 0.007 |
+| infrared model | halmstad_v @ 512 | 0.332 | 0.116 | 0.172 | 0.064 | 0.022 |
+| YOLO11n COCO | halmstad_v @ 640 | 0.127 | 0.098 | 0.111 | 0.083 | 0.033 |
+| YOLO11n COCO | halmstad_ir @ 320 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| YOLOv8n COCO (version 1) | halmstad_v @ 640 | 0.179 | 0.088 | 0.118 | 0.095 | 0.034 |
+
+## Test videos (every frame scored)
+
+| Video | Frames | Version 1 F1 | Version 2 F1 | Final P | Final R | Final F1 | Final mAP50 | FPS (CPU) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| V_AIRPLANE_003 | 327 | 0.295 | 0.796 | 0.982 | 0.979 | 0.980 | 0.970 | 13.7 |
+| V_HELICOPTER_022 | 303 | 0.000 | 0.799 | 0.832 | 0.901 | 0.865 | 0.881 | 14.0 |
+| V_DRONE_026 | 311 | 0.000 | 0.877 | 1.000 | 0.826 | 0.905 | 0.832 | 13.9 |
+| V_BIRD_001 | 305 | 0.000 | 0.000 | 0.205 | 0.102 | 0.136 | 0.106 | 14.0 |
+| IR_AIRPLANE_026 | 315 | no model | not run | 0.997 | 0.994 | 0.995 | 0.989 | 27.7 |
+| IR_HELICOPTER_033 | 301 | no model | not run | 0.754 | 0.744 | 0.749 | 0.574 | 28.8 |
+| IR_DRONE_110 | 329 | no model | not run | 1.000 | 0.997 | 0.998 | 0.990 | 28.4 |
+| IR_BIRD_016 | 323 | no model | not run | 0.928 | 0.916 | 0.922 | 0.858 | 28.0 |
+
+## Automatic versus fixed configuration (live replay at 30 FPS, mean of 3 visible videos)
+
+| Condition | Mode | Frames analysed | F1 | mAP50 | Processing FPS |
+| --- | --- | --- | --- | --- | --- |
+| normal | adaptive | 33% | 0.902 | 0.875 | 39.8 |
+| normal | fixed_416 | 50% | 0.569 | 0.507 | 50.0 |
+| normal | fixed_640 | 33% | 0.902 | 0.875 | 40.8 |
+| constrained | adaptive | 16% | 0.739 | 0.730 | 29.3 |
+| constrained | fixed_416 | 25% | 0.565 | 0.494 | 32.1 |
+| constrained | fixed_640 | 16% | 0.889 | 0.873 | 26.8 |
+| low_light | adaptive | 33% | 0.607 | 0.561 | 37.2 |
+| low_light | fixed_416 | 50% | 0.486 | 0.421 | 48.1 |
+| low_light | fixed_640 | 33% | 0.603 | 0.558 | 38.6 |
+
+## Live stream test
+
+A test video was sent as a UDP MPEG-TS stream with FFmpeg and opened with `python uav_project.py stream`. Status completed, video type visible, 72 frames analysed at 7.2 FPS, 236 older frames dropped so the analysis always used the newest frame.
+
+## Tests on datasets not used to build the model
+
+| Dataset | Model (file) | Images | mAP50 | F1 at 0.25 |
+| --- | --- | --- | --- | --- |
+| dronenet | H4 | 266 | 0.963 | 0.928 |
+| dronenet | halmstad_visible_yolo11n_H3 | 266 | 0.010 | 0.004 |
+| voc | H4 | 486 | 0.014 | 0.014 |
+| voc | halmstad_visible_yolo11n_H3 | 486 | 0.019 | 0.032 |
+| voc | yolo11n | 486 | 0.886 | 0.832 |
+
+Run with `python tools/cross_dataset_eval.py dronenet|voc --root <dataset folder> [--weights <model>]`.
+
+H4 = H3 trained further on Halmstad visible + DroneNet train for 3 epochs (57 min on the same CPU).
+
+## Known limits
+
+- Birds in visible video are often only a few pixels wide and are confused with drones.
+- At 416 px the visible model can label an airplane as a helicopter; the Model Manager prefers larger sizes when the device allows.
+- All training was done on a CPU, so the models are small (YOLO11n) and trained for few epochs.
+- The live path was tested with a local UDP stream, not yet with the aircraft's own video link.
