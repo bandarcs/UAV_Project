@@ -12,14 +12,14 @@
 <path d="M460 303V336" fill="none" stroke="#32645c" stroke-width="3.4" marker-end="url(#a)"/>
 <rect x="160" y="343" width="600" height="86" rx="10" fill="#e4f0eb" stroke="#32645c" stroke-width="3.4"/>
 <text x="460" y="380" font-size="31" font-weight="700">Automatic setup</text>
-<text x="460" y="410" font-size="24">Frame schedule, YOLO model and input size</text>
+<text x="460" y="410" font-size="24">Video type, frame schedule, model and input size</text>
 <path d="M460 429V462" fill="none" stroke="#32645c" stroke-width="3.4" marker-end="url(#a)"/>
 <rect x="160" y="469" width="600" height="86" rx="10" fill="#f1f7f5" stroke="#32645c" stroke-width="3.4"/>
-<text x="460" y="523" font-size="31" font-weight="700">YOLOv8 object detection</text>
+<text x="460" y="523" font-size="31" font-weight="700">YOLO11n object detection</text>
 <path d="M460 555V588" fill="none" stroke="#32645c" stroke-width="3.4" marker-end="url(#a)"/>
 <rect x="160" y="595" width="600" height="86" rx="10" fill="#f1f7f5" stroke="#32645c" stroke-width="3.4"/>
-<text x="460" y="632" font-size="31" font-weight="700">ByteTrack tracking</text>
-<text x="460" y="662" font-size="24">Assign track IDs</text>
+<text x="460" y="632" font-size="31" font-weight="700">ByteTrack-style tracking</text>
+<text x="460" y="662" font-size="24">Kalman filter, assign track IDs</text>
 <path d="M460 681V714" fill="none" stroke="#32645c" stroke-width="3.4" marker-end="url(#a)"/>
 <rect x="160" y="721" width="600" height="86" rx="10" fill="#f1f7f5" stroke="#32645c" stroke-width="3.4"/>
 <text x="460" y="758" font-size="31" font-weight="700">Save and display results</text>

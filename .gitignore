@@ -16,7 +16,8 @@ __pycache__/
 
 # Local datasets, model weights and generated results
 datasets/
-weights/
+weights/*
+!weights/academic/
 runs/
 runs_model_comparison/
 results/
@@ -26,6 +27,15 @@ compare_results.csv
 *.onnx
 *.engine
 *.tflite
+# the two trained models are small (5.5 MB) and needed to run the system
+!weights/academic/*.pt
+!weights/candidates/
+!weights/candidates/*.pt
+!weights/academic/*.pt
+!weights/candidates/
+!weights/candidates/*.pt
+!runs/cross_dataset/
+!runs/cross_dataset/*.json
 
 # Videos stay local; share their original source separately
 *.mp4
@@ -40,3 +50,10 @@ compare_results.csv
 desktop.ini
 Thumbs.db
 .DS_Store
+
+# project outputs
+data/
+runs/
+lab/experiments/
+lab/reports/
+*.partial.mp4

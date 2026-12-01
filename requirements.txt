@@ -1,8 +1,11 @@
-ultralytics==8.4.174
-opencv-python==5.0.0.93
-PyYAML==6.0.3
-lap==0.5.13
-torch==2.11.0
-torchvision==0.26.0
-numpy==2.5.3
-Pillow==12.3.0
+# Versions tested on 2026-11-25 (Linux, CPU). The team's Windows machine used torch 2.11 with CUDA.
+ultralytics==8.4.216
+torch>=2.4
+torchvision>=0.19
+opencv-python>=5.0
+numpy>=2.0
+scipy>=1.11          # tracker assignment + reading Halmstad MATLAB labels
+PyYAML>=6.0
+Pillow>=10.0
+matplotlib>=3.8      # lab training curves
+# optional: cairosvg  (only to re-render docs/figures from tools/draw_diagrams.py)

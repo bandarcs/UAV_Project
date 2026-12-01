@@ -1,2 +1,0 @@
-# Install this in addition to the main requirements when running SAHI.
-sahi==0.12.8

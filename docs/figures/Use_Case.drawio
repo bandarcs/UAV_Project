@@ -118,7 +118,7 @@
         <mxCell id="analyse" parent="1" vertex="1" value="&lt;b&gt;Analyse Video&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:31px&quot;&gt;Read frames in time order&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#203b38;ellipse;fillColor=#f0f7f4;strokeColor=#32645c;strokeWidth=5;fontSize=40;">
           <mxGeometry x="1102.0" y="564" width="536" height="136" as="geometry" />
         </mxCell>
-        <mxCell id="auto" parent="1" vertex="1" value="&lt;b&gt;Automatic Setup&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:31px&quot;&gt;Model, image size and rate&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#203b38;ellipse;fillColor=#f0f7f4;strokeColor=#32645c;strokeWidth=5;fontSize=40;">
+        <mxCell id="auto" parent="1" vertex="1" value="&lt;b&gt;Automatic Setup&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:31px&quot;&gt;Video type, model, size, rate&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#203b38;ellipse;fillColor=#f0f7f4;strokeColor=#32645c;strokeWidth=5;fontSize=40;">
           <mxGeometry x="1102.0" y="866" width="536" height="136" as="geometry" />
         </mxCell>
         <mxCell id="detect" parent="1" vertex="1" value="&lt;b&gt;Detect and Track&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:31px&quot;&gt;Class, box and Track ID&lt;/span&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#203b38;ellipse;fillColor=#f0f7f4;strokeColor=#32645c;strokeWidth=5;fontSize=40;">

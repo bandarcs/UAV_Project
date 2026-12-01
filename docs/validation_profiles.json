@@ -1,15 +1,103 @@
 {
-  "protocol": "Halmstad RGB validation: 12 sequence-disjoint clips, 753 sampled frames, 769 boxes, four classes, IoU 0.50, fixed detector scoring",
+  "protocol": "Scene-grouped validation split (no scene shared with training); COCO 101-point AP at IoU 0.5 and 0.5:0.95; detections down to confidence 0.001; same detector settings as the runtime (class-agnostic NMS, IoU 0.5); scores apply only to the exact weights file (SHA-256) and input size.",
   "map50_by_weights_sha256": {
-    "f143534c7fe8246e94acf7064560c7eadf8f391c1faf8e3cd90286c6442ec9b9": {
-      "640": 0.04714235996431754
+    "a93706a4a7c8b1e8b3a7f4378e881fce69d24443d81994e73460e164b6043f22": {
+      "416": 0.6252,
+      "512": 0.6747,
+      "640": 0.6957
     },
-    "d59fcd18afd4892dcf39d32c7879fbd32bf0aff00b6a153586536b5c2153eabe": {
-      "640": 0.06388751265688064
+    "f97b11ee9036b629e27bf9ae19acf189fe4625bc8b3d6a52a257199b3f8c0f36": {
+      "256": 0.5106,
+      "320": 0.5711,
+      "416": 0.7513
+    }
+  },
+  "details_by_weights_sha256": {
+    "a93706a4a7c8b1e8b3a7f4378e881fce69d24443d81994e73460e164b6043f22": {
+      "name": "H3_halmstadV_yolo11n_ft",
+      "file": "halmstad_visible_yolo11n.pt",
+      "modality": "visible",
+      "data": "halmstad_v",
+      "training": {
+        "dataset": "halmstad_v",
+        "dataset_version": "b78fdb2b578a",
+        "epochs_run": 6,
+        "train_hours": 0.955,
+        "accelerator": "none (CPU only)",
+        "imgsz": 512
+      },
+      "sizes": {
+        "416": {
+          "map50": 0.6252,
+          "map50_95": 0.2598,
+          "map_small": 0.6519,
+          "latency_ms": 29.6,
+          "device": "cpu"
+        },
+        "512": {
+          "map50": 0.6747,
+          "map50_95": 0.2958,
+          "map_small": 0.6223,
+          "latency_ms": 42.1,
+          "device": "cpu"
+        },
+        "640": {
+          "map50": 0.6957,
+          "map50_95": 0.3239,
+          "map_small": 0.6523,
+          "latency_ms": 58.4,
+          "device": "cpu"
+        }
+      },
+      "classes": [
+        "airplane",
+        "bird",
+        "drone",
+        "helicopter"
+      ]
     },
-    "fd03e7c04cf1c427803cce65301aa73d82527db4fcd130c6799456d67bf0fce8": {
-      "640": 0.4253893704082128,
-      "960": 0.2533635646954339
+    "f97b11ee9036b629e27bf9ae19acf189fe4625bc8b3d6a52a257199b3f8c0f36": {
+      "name": "H2_halmstadIR_yolo11n_cpu",
+      "file": "halmstad_infrared_yolo11n.pt",
+      "modality": "infrared",
+      "data": "halmstad_ir",
+      "training": {
+        "dataset": "halmstad_ir",
+        "dataset_version": "e8cb6c164695",
+        "epochs_run": 10,
+        "train_hours": 0.838,
+        "accelerator": "none (CPU only)",
+        "imgsz": 320
+      },
+      "sizes": {
+        "256": {
+          "map50": 0.5106,
+          "map50_95": 0.1675,
+          "map_small": 0.4976,
+          "latency_ms": 16.8,
+          "device": "cpu"
+        },
+        "320": {
+          "map50": 0.5711,
+          "map50_95": 0.224,
+          "map_small": 0.5735,
+          "latency_ms": 23.1,
+          "device": "cpu"
+        },
+        "416": {
+          "map50": 0.7513,
+          "map50_95": 0.3703,
+          "map_small": 0.778,
+          "latency_ms": 31.8,
+          "device": "cpu"
+        }
+      },
+      "classes": [
+        "airplane",
+        "bird",
+        "drone",
+        "helicopter"
+      ]
     }
   }
 }
