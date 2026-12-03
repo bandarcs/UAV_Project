@@ -57,7 +57,7 @@ Mean F1: visible 0.722, infrared 0.917.
 
 ## Automatic versus fixed configuration (real-speed replay at 30 FPS, mean of 3 visible videos)
 
-Run with `python tools/automation_experiment.py`. "Constrained" makes every detector call 3 times slower; "low light" darkens every frame.
+Run with `python tools/automation_experiment.py --videos V_AIRPLANE_003.mp4 V_HELICOPTER_022.mp4 V_DRONE_026.mp4`. "Constrained" makes every detector call 3 times slower; "low light" darkens every frame.
 
 | Condition | Mode | Frames analysed | F1 | mAP50 | Processing FPS |
 | --- | --- | --- | --- | --- | --- |
