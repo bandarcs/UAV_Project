@@ -1,97 +1,75 @@
 # أداة قياس تكلفة تخطي الإطارات: على فيديوهات التحقق نحسب كم ينقص F1 عن كل إطار نتخطاه.
-# النتيجة (حوالي 3% لكل إطار) هي قيمة stride_penalty في config.py التي يستخدمها مدير النماذج.
-"""Measure, on VALIDATION videos, how much accuracy is lost for every skipped frame. The result sets
-POLICY["stride_penalty"], the relative accuracy cost per skipped frame used by the live Model Manager.
+# النتيجة (حوالي 3% لكل إطار) هي قيمة stride_penalty في uav/config.py التي يستخدمها مدير النماذج.
+#   python tools/calibrate_stride_penalty.py --videos <فيديوهات التحقق> [--sizes 416 512 640] [--max-stride 8]
+import argparse  # لقراءة الأوامر.
+import json  # لكتابة النتيجة.
+import sys  # مسارات بايثون.
+from pathlib import Path  # المسارات.
 
-For every validation video the detector runs once on every frame at each input size (cached). Analysing
-1 frame in k is then simulated exactly as the running system does it: the tracker is updated on analysed
-frames and only predicts on the others. Every frame is scored against the labels (F1 at confidence 0.25).
+import cv2  # مكتبة OpenCV.
+import numpy as np  # مكتبة المصفوفات.
 
-  python tools/calibrate_stride_penalty.py --videos <validation videos ...> [--sizes 416 512 640] [--max-stride 8]
-Writes docs/stride_penalty.json
-"""
+ROOT = Path(__file__).resolve().parents[1]  # مجلد المشروع.
+sys.path.insert(0, str(ROOT))  # حتى نستخدم ملفات uav.
 
-from __future__ import annotations
-
-import argparse
-import json
-import sys
-from pathlib import Path
-
-import cv2
-import numpy as np
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-from uav.config import POLICY  # noqa: E402
-from uav.datasets import find_labels, load_ground_truth  # noqa: E402
-from uav.detection import Detector, select_device  # noqa: E402
-from uav.evaluation import counts_at_threshold  # noqa: E402
-from uav.tracking import Tracker  # noqa: E402
+from uav.datasets import find_labels, load_ground_truth  # noqa: E402  قراءة الملصقات.
+from uav.detection import Detector, select_device  # noqa: E402  الكاشف.
+from uav.evaluation import counts_at_threshold  # noqa: E402  حساب F1.
+from uav.tracking import Tracker  # noqa: E402  المتتبّع.
 
 
-# تشغيل الكاشف على كل إطارات الفيديو مرة واحدة وحفظ النتائج.
-def detect_all(video, weights, size, device):
-    det = Detector(str(weights), imgsz=size, device=device, conf=POLICY["confidence"])
-    cap, out = cv2.VideoCapture(str(video)), []
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        out.append(det.predict(frame))
-    cap.release()
-    return out
+def detect_all(video, weights, size, device):  # تشغيل الكاشف على كل إطارات الفيديو مرة واحدة وحفظ النتائج.
+    det = Detector(str(weights), imgsz=size, device=device)  # الكاشف.
+    cap, out = cv2.VideoCapture(str(video)), []  # الفيديو والنتائج.
+    while True:  # حتى النهاية.
+        ok, frame = cap.read()  # قراءة إطار.
+        if not ok:  # انتهى.
+            break  # نخرج.
+        out.append(det.predict(frame))  # الكشف.
+    cap.release()  # إغلاق الفيديو.
+    return out  # نتائج كل الإطارات.
 
 
-# محاكاة تحليل إطار واحد من كل stride إطار، مثل النظام تماماً: المتتبّع يتحدّث في الإطارات المحللة
-# ويتوقع في الإطارات المتخطاة.
-def simulate(dets, stride):
-    tracker, preds = Tracker(), {}
-    for i, (b, s, c) in enumerate(dets):
-        tracks = tracker.update(b, s, c) if i % stride == 0 else tracker.predict_only()
-        preds[i] = (np.array([t["box"] for t in tracks], np.float32).reshape(-1, 4),
-                    np.array([t["cls"] for t in tracks], int), np.array([t["score"] for t in tracks], np.float32))
-    return preds
+def simulate(dets, stride):  # محاكاة تحليل إطار من كل stride، مثل النظام: المتتبّع يتوقع في الإطارات المتخطاة.
+    tracker, preds = Tracker(), {}  # متتبّع جديد والنتائج.
+    for i, (b, s, c) in enumerate(dets):  # لكل إطار.
+        tracks = tracker.update(b, s, c) if i % stride == 0 else tracker.predict_only()  # تحليل أو توقع.
+        preds[i] = (np.array([t["box"] for t in tracks], np.float32).reshape(-1, 4),  # المربعات،
+                    np.array([t["cls"] for t in tracks], int), np.array([t["score"] for t in tracks], np.float32))  # والفئات والثقة.
+    return preds  # النتائج.
 
 
-# لكل فيديو ولكل حجم صورة: حساب F1 عند تخطي 0 إلى 7 إطارات، ثم حساب متوسط الانخفاض لكل إطار متخطى.
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--videos", nargs="+", required=True)
-    ap.add_argument("--weights", default=str(ROOT / "weights/academic/halmstad_visible_yolo11n.pt"))
-    ap.add_argument("--sizes", nargs="+", type=int, default=[416, 512, 640])
-    ap.add_argument("--max-stride", type=int, default=8)
-    a = ap.parse_args()
-    device = select_device("auto")
-    table = {}  # (size, stride) -> list of F1 per video
-    for video in map(Path, a.videos):
-        gts = load_ground_truth(find_labels(video))
-        for size in a.sizes:
-            dets = detect_all(video, a.weights, size, device)
-            for k in range(1, a.max_stride + 1):
-                p = simulate(dets, k)
-                ids = sorted(set(p) & set(gts))
-                f1 = counts_at_threshold({i: gts[i] for i in ids}, {i: p[i] for i in ids})["f1"]
-                table.setdefault(f"{size}", {}).setdefault(str(k), []).append(f1)
-            print(video.stem, size, [round(np.mean(table[str(size)][str(k)][-1:]), 3) for k in range(1, a.max_stride + 1)],
-                  flush=True)
-    ks = np.arange(1, a.max_stride + 1)
-    rel = []  # relative F1 lost per extra skipped frame, per (video, size) with a usable F1 at stride 1
-    for size, by_k in table.items():
-        for j in range(len(a.videos)):
-            curve = np.array([by_k[str(k)][j] for k in ks])
-            if curve[0] >= 0.3:
-                rel.append(float(-np.polyfit(ks, curve, 1)[0] / curve[0]))  # ميل الخط المستقيم = الانخفاض النسبي لكل إطار متخطى.
-    mean = {s: {k: float(np.mean(v)) for k, v in by_k.items()} for s, by_k in table.items()}
-    res = dict(videos=[Path(v).stem for v in a.videos], weights=Path(a.weights).name,
-               f1_by_size_and_stride_mean=mean, f1_by_size_and_stride_per_video=table,
-               curves_used=len(rel), relative_loss_per_skipped_frame=float(np.mean(rel)),
-               relative_loss_std=float(np.std(rel)),
-               note="Validation videos only. Curves with F1 < 0.3 at stride 1 are left out (nothing to lose).")
-    (ROOT / "docs/stride_penalty.json").write_text(json.dumps(res, indent=1))  # حفظ النتيجة في docs/stride_penalty.json.
-    print(json.dumps({k: v for k, v in res.items() if not k.startswith("f1_by")}, indent=1))
+def main():  # لكل فيديو ولكل حجم: F1 عند تخطي 0 إلى 7 إطارات، ثم متوسط الانخفاض لكل إطار متخطى.
+    ap = argparse.ArgumentParser(description="Accuracy lost per skipped frame, measured on validation videos")  # قارئ الأوامر.
+    ap.add_argument("--videos", nargs="+", required=True)  # فيديوهات التحقق.
+    ap.add_argument("--weights", default=str(ROOT / "weights/academic/halmstad_visible_yolo11n.pt"))  # النموذج.
+    ap.add_argument("--sizes", nargs="+", type=int, default=[416, 512, 640])  # أحجام الصورة.
+    ap.add_argument("--max-stride", type=int, default=8)  # أكبر تخطٍّ.
+    a = ap.parse_args()  # قراءة الأوامر.
+    device = select_device("auto")  # الجهاز.
+    table = {}  # F1 لكل (حجم، تخطٍّ) ولكل فيديو.
+    for video in map(Path, a.videos):  # لكل فيديو.
+        gts = load_ground_truth(find_labels(video))  # الملصقات.
+        for size in a.sizes:  # لكل حجم.
+            dets = detect_all(video, a.weights, size, device)  # الكشف مرة واحدة.
+            for k in range(1, a.max_stride + 1):  # لكل تخطٍّ.
+                p = simulate(dets, k)  # المحاكاة.
+                ids = sorted(set(p) & set(gts))  # الإطارات المشتركة.
+                f1 = counts_at_threshold({i: gts[i] for i in ids}, {i: p[i] for i in ids})["f1"]  # حساب F1.
+                table.setdefault(str(size), {}).setdefault(str(k), []).append(f1)  # نحفظه.
+            print(video.stem, size, [round(table[str(size)][str(k)][-1], 3) for k in range(1, a.max_stride + 1)], flush=True)  # طباعة.
+    ks = np.arange(1, a.max_stride + 1)  # قيم التخطي.
+    rel = []  # الانخفاض النسبي لكل إطار متخطى.
+    for size, by_k in table.items():  # لكل حجم.
+        for j in range(len(a.videos)):  # لكل فيديو.
+            curve = np.array([by_k[str(k)][j] for k in ks])  # منحنى F1 مقابل التخطي.
+            if curve[0] >= 0.3:  # نتجاهل الفيديوهات التي F1 فيها ضعيف أصلاً.
+                rel.append(float(-np.polyfit(ks, curve, 1)[0] / curve[0]))  # ميل الخط ÷ F1 بدون تخطٍّ.
+    res = dict(videos=[Path(v).stem for v in a.videos], weights=Path(a.weights).name, f1_by_size_and_stride_per_video=table,  # النتيجة،
+               curves_used=len(rel), relative_loss_per_skipped_frame=float(np.mean(rel)), relative_loss_std=float(np.std(rel)))  # والمتوسط.
+    (ROOT / "docs/stride_penalty.json").write_text(json.dumps(res, indent=1))  # الحفظ في docs/stride_penalty.json.
+    print(json.dumps({k: v for k, v in res.items() if not k.startswith("f1_by")}, indent=1))  # طباعة الملخص.
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__":  # عند التشغيل المباشر.
+    main()  # نبدأ.

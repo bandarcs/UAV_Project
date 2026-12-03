@@ -1,130 +1,81 @@
-# الملف الرئيسي للبرنامج: منه يبدأ التشغيل. يعرض قائمة بأربعة خيارات أو يقرأ الأوامر من سطر الأوامر،
-# ثم يرسل الفيديو إلى خط المعالجة في مجلد uav ويفتح الفيديو الناتج في النهاية.
-"""UAV Project: detect and track airplanes, helicopters, drones and birds in UAV video.
+# الملف الرئيسي للبرنامج: منه يبدأ التشغيل. يأخذ فيديو، ويرسله إلى خط المعالجة (uav/pipeline.py)،
+# ثم يطبع ملخص النتيجة ويفتح الفيديو الناتج.
+#   python uav_project.py analyse <video.mp4>   تحليل كل إطارات فيديو محفوظ
+#   python uav_project.py replay <video.mp4>    تشغيل الفيديو بسرعته الحقيقية والأتمتة تقرر عدد الإطارات المحللة
+#   python uav_project.py                        قائمة تسأل عن الوضع ومسار الفيديو
+import argparse  # لقراءة الأوامر من سطر الأوامر.
+import json  # لطباعة الملخص.
+import os  # لفتح الفيديو في ويندوز.
+import subprocess  # لفتح الفيديو في ماك ولينكس.
+import sys  # لمعرفة نظام التشغيل.
+from datetime import datetime  # لتسمية مجلد النتائج بالتاريخ والوقت.
+from pathlib import Path  # للتعامل مع المسارات.
 
-Modes
-  analyse   analyse a recorded video (every frame), with automatic model management
-  live      replay a recorded video at its real frame rate, with a simulated link loss
-  periodic  split a video into short clips
-  stream    analyse a live camera (0, 1, ...) or network stream (rtsp://, rtmp://, udp://, http://)
-
-Run without arguments for the menu, or e.g.
-  python uav_project.py analyse datasets/Halmstad/reference_samples/V_DRONE_001.mp4
-  python uav_project.py stream 0 --show
-"""
-
-from __future__ import annotations
-
-import argparse
-import json
-import os
-import subprocess
-import sys
-from datetime import datetime
-from pathlib import Path
-
-import cv2
-
-from uav.config import DEMO, DEMO_URL, ROOT
-from uav.pipeline import run
-from uav.sessions import checked_video, execute
-
-MODES = ("analyse", "live", "periodic", "stream")  # أوضاع التشغيل الأربعة: تحليل فيديو، محاكاة انقطاع، تقطيع، بث مباشر.
+from uav.config import ROOT, VIDEO_EXTENSIONS  # مجلد المشروع وامتدادات الفيديو المقبولة.
+from uav.pipeline import run  # خط المعالجة.
 
 
-# تعرض القائمة للمستخدم وتحوّل اختياره إلى أوامر تشغيل.
-def menu_arguments():
-    print("\nUAV Project\n"
-          "1. Simulate signal loss (live replay)\n"
-          "2. Split a video into clips\n"
-          "3. Analyse a recorded video automatically\n"
-          "4. Live stream (camera or URL)")
-    choice = input("Choose 1, 2, 3 or 4: ").strip()  # الرقم يحدد المهمة. الخيار 3 هو كشف الأجسام وتتبعها في فيديو محفوظ.
-    options = {"1": "live", "2": "periodic", "3": "analyse", "4": "stream"}
-    if choice not in options:
-        raise ValueError("Choose 1, 2, 3 or 4.")
-    prompt = ("Enter a camera number or stream URL (Enter for camera 0): " if choice == "4" else
-              "Enter a video path or press Enter for the Halmstad sample: ")
-    source = input(prompt).strip().strip('"')  # مسار الفيديو أو رقم الكاميرا أو رابط البث.
-    arguments = [options[choice]] + ([source] if source else [])
-    if choice in ("1", "3", "4"):
-        arguments.append("--show")  # the Admin watches the monitor window when a screen is available
-    return arguments
+def checked_video(value):  # تتأكد أن المسار ملف فيديو موجود وبامتداد مقبول.
+    path = Path(value).expanduser().resolve()  # المسار الكامل.
+    if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:  # غير موجود أو ليس فيديو.
+        raise ValueError(f"Not a video file: {path}")  # رسالة خطأ.
+    return path  # المسار الصحيح.
 
 
-# نقطة البداية التي تقرر استخدام القائمة أو قراءة خيارات التشغيل من سطر الأوامر.
-def main(argv=None):
-    args_list = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)  # قارئ الأوامر وخياراته.
-    parser.add_argument("mode_or_video", metavar="MODE_OR_VIDEO", nargs="?",
-                        help="analyse, live, periodic, stream, or a path to a local video")
-    parser.add_argument("video", nargs="?", help="Video file, or camera number / stream URL for stream mode.")
-    parser.add_argument("--menu", action="store_true", help="Show the interactive menu.")
-    parser.add_argument("--outage", nargs=2, type=float, metavar=("LOSS_SECONDS", "RETURN_SECONDS"))  # وقت بداية الانقطاع ووقت عودته بالثواني.
-    parser.add_argument("--clip-seconds", type=float, default=3.0, help="Clip length in periodic mode.")
-    parser.add_argument("--output-dir", type=Path, help="A new results folder.")
-    parser.add_argument("--labels", type=Path, help="Ground-truth file to score the run (Halmstad *_LABELS.mat). "
-                                                    "Found automatically when it sits next to the video.")
-    parser.add_argument("--show", action="store_true", help="Open the Admin monitor window (Q stops, Space pauses).")
-    parser.add_argument("--no-open", action="store_true", help="Save results without opening the video player.")
-    try:
-        args = parser.parse_args(menu_arguments() if not args_list or args_list == ["--menu"] else args_list)  # بدون أوامر تظهر القائمة.
-        if args.menu or args.mode_or_video is None:
-            parser.error("Use --menu on its own, or specify a mode or a video path.")
-        if args.mode_or_video not in MODES:
-            if args.video is not None or args.outage is not None or args.clip_seconds != 3.0:
-                parser.error("Use a named mode when passing session options.")
-            analyse_direct(args.mode_or_video, args.output_dir, args.no_open, args.labels, args.show)
-            return
-        args.mode = args.mode_or_video
-        if args.mode == "analyse":
-            analyse_direct(args.video or DEMO, args.output_dir, args.no_open, args.labels, args.show)
-            return
-        if args.mode != "stream" and args.video is None and not DEMO.is_file():
-            raise ValueError(f"Download the sample to {DEMO}, or provide another video.\n{DEMO_URL}")
-        output, summary = execute(args)  # تشغيل الوضع المختار.
-        if summary and summary["written_frames"] and not args.no_open:
-            open_result((output if args.mode == "stream" else output / "analysis") / "annotated.mp4")
-    except (cv2.error, EOFError, OSError, RuntimeError, ValueError) as error:  # أي خطأ يظهر للمستخدم كرسالة واضحة بدل توقف البرنامج.
-        parser.exit(2, f"\n{error}\n")
-    except KeyboardInterrupt:
-        parser.exit(130, "\nSession stopped.\n")
+def menu_arguments():  # القائمة: تسأل المستخدم عن الوضع ومسار الفيديو.
+    print("\nUAV Project\n1. Analyse every frame of a recorded video\n2. Replay a video at its real speed (automatic frame skipping)")  # الخيارات.
+    choice = input("Choose 1 or 2: ").strip()  # اختيار المستخدم.
+    if choice not in ("1", "2"):  # اختيار غير صحيح.
+        raise ValueError("Choose 1 or 2.")  # رسالة خطأ.
+    video = input("Enter a video path: ").strip().strip('"')  # مسار الفيديو.
+    return ["analyse" if choice == "1" else "replay", video, "--show"]  # الأوامر، مع نافذة العرض.
 
 
-# تحليل فيديو محفوظ مباشرة ثم طباعة ملخص النتيجة (نوع الفيديو، النموذج، السرعة، والدقة إذا وُجدت ملصقات).
-def analyse_direct(video_path, output_dir, no_open, labels=None, show=False):
-    video = checked_video(video_path)
-    output = output_dir or ROOT / "runs" / "automation" / f"{video.stem}_{datetime.now():%Y%m%d_%H%M%S_%f}"
-    result = run(video, output, ROOT, labels=labels, show=show)  # تشغيل خط المعالجة الكامل.
-    report = {"status": result["status"], "video_type": result["modality"]["modality"],
-              "start_weights": Path(result["selection"]["weights"]).name, "start_imgsz": result["selection"]["imgsz"],
-              "runtime_decisions": result["runtime_decisions"], "config_usage": result["config_usage"],
-              "analysed_frames": result["analysed_frames"], "fps": round(result["end_to_end_processing_fps"], 2),
-              "unsupported_classes": result["unsupported_classes"], "output": str(output)}
-    if result.get("accuracy_evaluated"):
-        c = result["accuracy"]["at_confidence_0.25"]
-        report["accuracy"] = {"precision": round(c["precision"], 3), "recall": round(c["recall"], 3),
-                              "f1": round(c["f1"], 3), "map50": round(result["accuracy"]["map50"], 3)}
-    print(json.dumps(report, indent=2))
-    print(f"Annotated video: {output / 'annotated.mp4'}")
-    print(f"Detection table: {output / 'detections.csv'}")
-    if not no_open:
-        open_result(output / "annotated.mp4")
-    return result
+def open_result(video):  # تفتح الفيديو الناتج ببرنامج تشغيل الفيديو.
+    try:  # نحاول.
+        if sys.platform == "win32":  # ويندوز.
+            os.startfile(str(video.resolve()))  # فتح الملف.
+        else:  # ماك أو لينكس.
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(video.resolve())])  # فتح الملف.
+        return True  # فُتح.
+    except OSError as exc:  # لا يوجد برنامج تشغيل.
+        print(f"Could not open the video player: {exc}. Open this file manually: {video}")  # نطبع المسار.
+        return False  # لم يُفتح.
 
 
-# تفتح الفيديو الناتج ببرنامج تشغيل الفيديو في ويندوز أو ماك أو لينكس.
-def open_result(video: Path) -> bool:
-    try:
-        if sys.platform == "win32":
-            os.startfile(str(video.resolve()))
-        else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(video.resolve())])
-        return True
-    except OSError as exc:
-        print(f"Could not open the video player: {exc}. Open this file manually: {video}")
-        return False
+def main(argv=None):  # نقطة البداية.
+    parser = argparse.ArgumentParser(description="Detect and track airplanes, helicopters, drones and birds in a video.")  # قارئ الأوامر.
+    parser.add_argument("mode", choices=["analyse", "replay"], help="analyse every frame, or replay at real speed")  # الوضع.
+    parser.add_argument("video", help="Video file")  # مسار الفيديو.
+    parser.add_argument("--labels", type=Path, help="Halmstad *_LABELS.mat file (found automatically next to the video)")  # ملف الملصقات.
+    parser.add_argument("--output-dir", type=Path, help="A new results folder")  # مجلد النتائج.
+    parser.add_argument("--show", action="store_true", help="Show the Admin window (Q stops, Space pauses)")  # نافذة العرض.
+    parser.add_argument("--no-open", action="store_true", help="Do not open the annotated video at the end")  # عدم فتح الفيديو.
+    args_list = list(sys.argv[1:] if argv is None else argv)  # الأوامر المكتوبة.
+    try:  # أي خطأ يظهر كرسالة واضحة.
+        args = parser.parse_args(args_list or menu_arguments())  # بدون أوامر تظهر القائمة.
+        video = checked_video(args.video)  # التحقق من الفيديو.
+        output = args.output_dir or ROOT / "runs" / f"{video.stem}_{args.mode}_{datetime.now():%Y%m%d_%H%M%S}"  # مجلد النتائج.
+        result = run(video, output, ROOT, rate_limited=args.mode == "replay", show=args.show, labels=args.labels)  # تشغيل خط المعالجة.
+    except (OSError, RuntimeError, ValueError) as error:  # خطأ متوقع.
+        parser.exit(2, f"\n{error}\n")  # رسالة وخروج.
+    except KeyboardInterrupt:  # المستخدم ضغط Ctrl+C.
+        parser.exit(130, "\nStopped.\n")  # خروج.
+    report = {"status": result["status"], "video_type": result["modality"]["modality"],  # ملخص للطباعة: الحالة ونوع الفيديو،
+              "start": f"{Path(result['selection']['weights']).name} @ {result['selection']['imgsz']}",  # إعداد البداية،
+              "decisions": result["runtime_decisions"], "config_usage": result["config_usage"],  # القرارات والإعدادات المستخدمة،
+              "analysed_frames": f"{result['analysed_frames']} of {result['decoded_frames']}",  # الإطارات المحللة،
+              "fps": round(result["end_to_end_processing_fps"], 2)}  # والسرعة.
+    if result.get("accuracy_evaluated"):  # إذا حُسبت الدقة.
+        c = result["accuracy"]["at_confidence_0.25"]  # النتيجة عند ثقة 25%.
+        report["accuracy"] = {"precision": round(c["precision"], 3), "recall": round(c["recall"], 3),  # الدقة والاسترجاع،
+                              "f1": round(c["f1"], 3), "map50": round(result["accuracy"]["map50"], 3)}  # وF1 وmAP50.
+    print(json.dumps(report, indent=2))  # طباعة الملخص.
+    print(f"Results saved to: {output}")  # مكان النتائج.
+    if not args.no_open:  # إذا لم يطلب المستخدم عدم الفتح.
+        open_result(output / "annotated.mp4")  # فتح الفيديو الناتج.
+    return result  # النتيجة.
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__":  # عند تشغيل الملف مباشرة.
+    main()  # نبدأ.

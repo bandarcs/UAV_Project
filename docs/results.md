@@ -40,34 +40,38 @@ P, R and F1 at the confidence that maximises F1; class-agnostic NMS at IoU 0.5, 
 
 ## Test videos (every frame scored)
 
+P, R and F1 at confidence 0.25. Visible videos at 640 px, infrared videos at 416 px (the sizes the Model Manager picks from the validation profiles).
+
 | Video | Frames | Version 1 F1 | Version 2 F1 | Final P | Final R | Final F1 | Final mAP50 | FPS (CPU) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| V_AIRPLANE_003 | 327 | 0.295 | 0.796 | 0.982 | 0.979 | 0.980 | 0.970 | 13.7 |
-| V_HELICOPTER_022 | 303 | 0.000 | 0.799 | 0.832 | 0.901 | 0.865 | 0.881 | 14.0 |
-| V_DRONE_026 | 311 | 0.000 | 0.877 | 1.000 | 0.826 | 0.905 | 0.832 | 13.9 |
-| V_BIRD_001 | 305 | 0.000 | 0.000 | 0.205 | 0.102 | 0.136 | 0.106 | 14.0 |
-| IR_AIRPLANE_026 | 315 | no model | not run | 0.997 | 0.994 | 0.995 | 0.989 | 27.7 |
-| IR_HELICOPTER_033 | 301 | no model | not run | 0.754 | 0.744 | 0.749 | 0.574 | 28.8 |
-| IR_DRONE_110 | 329 | no model | not run | 1.000 | 0.997 | 0.998 | 0.990 | 28.4 |
-| IR_BIRD_016 | 323 | no model | not run | 0.928 | 0.916 | 0.922 | 0.858 | 28.0 |
+| V_AIRPLANE_003 | 327 | 0.295 | 0.796 | 0.982 | 0.979 | 0.980 | 0.970 | 12.5 |
+| V_HELICOPTER_022 | 303 | 0.000 | 0.799 | 0.832 | 0.901 | 0.865 | 0.881 | 13.0 |
+| V_DRONE_026 | 311 | 0.000 | 0.877 | 1.000 | 0.826 | 0.905 | 0.832 | 13.7 |
+| V_BIRD_001 | 305 | 0.000 | 0.000 | 0.205 | 0.102 | 0.136 | 0.106 | 14.2 |
+| IR_AIRPLANE_026 | 315 | no model | not run | 0.997 | 0.994 | 0.995 | 0.989 | 28.0 |
+| IR_HELICOPTER_033 | 301 | no model | not run | 0.754 | 0.744 | 0.749 | 0.574 | 28.3 |
+| IR_DRONE_110 | 329 | no model | not run | 1.000 | 0.997 | 0.998 | 0.990 | 29.0 |
+| IR_BIRD_016 | 323 | no model | not run | 0.931 | 0.920 | 0.925 | 0.858 | 26.9 |
 
-## Automatic versus fixed configuration (live replay at 30 FPS, mean of 3 visible videos)
+Mean F1: visible 0.722, infrared 0.917.
+
+## Automatic versus fixed configuration (real-speed replay at 30 FPS, mean of 3 visible videos)
+
+Run with `python tools/automation_experiment.py`. "Constrained" makes every detector call 3 times slower; "low light" darkens every frame.
 
 | Condition | Mode | Frames analysed | F1 | mAP50 | Processing FPS |
 | --- | --- | --- | --- | --- | --- |
-| normal | adaptive | 33% | 0.902 | 0.875 | 39.8 |
-| normal | fixed_416 | 50% | 0.569 | 0.507 | 50.0 |
-| normal | fixed_640 | 33% | 0.902 | 0.875 | 40.8 |
-| constrained | adaptive | 16% | 0.739 | 0.730 | 29.3 |
-| constrained | fixed_416 | 25% | 0.565 | 0.494 | 32.1 |
-| constrained | fixed_640 | 16% | 0.889 | 0.873 | 26.8 |
-| low_light | adaptive | 33% | 0.607 | 0.561 | 37.2 |
-| low_light | fixed_416 | 50% | 0.486 | 0.421 | 48.1 |
-| low_light | fixed_640 | 33% | 0.603 | 0.558 | 38.6 |
+| normal | automatic | 28% | 0.906 | 0.894 | 37.2 |
+| normal | fixed_640 | 30% | 0.907 | 0.894 | 39.9 |
+| normal | fixed_416 | 48% | 0.569 | 0.506 | 43.1 |
+| constrained | automatic | 16% | 0.726 | 0.726 | 27.9 |
+| constrained | fixed_640 | 15% | 0.860 | 0.843 | 26.8 |
+| constrained | fixed_416 | 25% | 0.565 | 0.495 | 30.1 |
+| low_light | automatic | 28% | 0.591 | 0.548 | 38.9 |
+| low_light | fixed_640 | 29% | 0.597 | 0.541 | 39.1 |
+| low_light | fixed_416 | 50% | 0.486 | 0.421 | 44.6 |
 
-## Live stream test
-
-A test video was sent as a UDP MPEG-TS stream with FFmpeg and opened with `python uav_project.py stream`. Status completed, video type visible, 72 frames analysed at 7.2 FPS, 236 older frames dropped so the analysis always used the newest frame.
+Under the constrained device the automatic mode moved the airplane video to 512 px, where the model labels the airplane as a helicopter (F1 0.464 on that video), so fixed 640 px was better. On the helicopter video 416 px was better than 640 px (0.964 vs 0.852) although 640 px is better on the validation split as a whole.
 
 ## Tests on datasets not used to build the model
 
@@ -86,6 +90,6 @@ H4 = H3 trained further on Halmstad visible + DroneNet train for 3 epochs (57 mi
 ## Known limits
 
 - Birds in visible video are often only a few pixels wide and are confused with drones.
-- At 416 px the visible model can label an airplane as a helicopter; the Model Manager prefers larger sizes when the device allows.
+- Below 640 px the visible model can label an airplane as a helicopter; under heavy load the Model Manager can still move to such a size, because it chooses by overall validation accuracy, not per class.
 - All training was done on a CPU, so the models are small (YOLO11n) and trained for few epochs.
-- The live path was tested with a local UDP stream, not yet with the aircraft's own video link.
+- All tests use recorded Halmstad video filmed from the ground. Live video from the aircraft is planned for the second phase.

@@ -1,102 +1,83 @@
-# ملف قراءة الملصقات: ملصقات Halmstad محفوظة بصيغة MATLAB لا تقرؤها مكتبة scipy مباشرة،
-# فكتبنا قارئاً خاصاً يفك محتوى الملف ويستخرج مربع كل جسم في كل إطار.
-"""Ground-truth readers used to score a video automatically.
+# ملف قراءة الملصقات: ملصقات Halmstad محفوظة داخل ملف MATLAB (<video>_LABELS.mat) بصيغة كائن
+# لا تقرؤه مكتبة scipy مباشرة، فكتبنا قارئاً يفك محتوى الملف ويستخرج مربع كل جسم في كل إطار.
+import struct  # لقراءة الأرقام من البايتات.
 
-Halmstad Drone Detection dataset: each video has a MATLAB groundTruth file (<video>_LABELS.mat).
-The file stores a MATLAB object, which scipy cannot decode directly, so the MAT5 subsystem is parsed here.
-"""
+import numpy as np  # مكتبة المصفوفات.
 
-from __future__ import annotations
+from .config import CLASS_ID  # رقم كل فئة.
 
-import struct
-from pathlib import Path
-
-import numpy as np
-
-from .config import CLASS_ID
-
-# ترتيب الفئات داخل ملفات Halmstad.
-HALMSTAD_COLUMNS = ["airplane", "bird", "drone", "helicopter"]  # column order inside the label files
-_MI = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 9: "f8", 12: "i8", 13: "u8"}  # أنواع الأرقام في صيغة MATLAB وما يقابلها في numpy.
+HALMSTAD_COLUMNS = ["airplane", "bird", "drone", "helicopter"]  # ترتيب الفئات داخل ملفات Halmstad.
+_MI = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 9: "f8", 12: "i8", 13: "u8"}  # أنواع أرقام MATLAB وما يقابلها في numpy.
 
 
-# تقرأ عناصر ملف MATLAB واحداً بعد الآخر: كل عنصر له نوع وطول ثم البيانات.
-def _mat_tags(buf, pos, end):
-    while pos + 8 <= end:
-        t, n = struct.unpack_from("<II", buf, pos)
-        if t >> 16:  # small data element
-            n = t >> 16
-            t &= 0xFFFF
-            yield t, buf[pos + 4:pos + 4 + n]
-            pos += 8
-            continue
-        yield t, buf[pos + 8:pos + 8 + n]
-        pos += 8 + n + ((8 - n % 8) % 8)
+def _mat_tags(buf, pos, end):  # تقرأ عناصر ملف MATLAB واحداً بعد الآخر: كل عنصر له نوع وطول ثم بيانات.
+    while pos + 8 <= end:  # ما دام يوجد عنصر كامل.
+        t, n = struct.unpack_from("<II", buf, pos)  # نوع العنصر وطوله.
+        if t >> 16:  # عنصر صغير: الطول مخزّن مع النوع في 4 بايتات.
+            n = t >> 16  # الطول.
+            t &= 0xFFFF  # النوع.
+            yield t, buf[pos + 4:pos + 4 + n]  # نعطي النوع والبيانات.
+            pos += 8  # العنصر الصغير يأخذ 8 بايتات.
+            continue  # العنصر التالي.
+        yield t, buf[pos + 8:pos + 8 + n]  # عنصر عادي: نعطي النوع والبيانات.
+        pos += 8 + n + ((8 - n % 8) % 8)  # ننتقل للعنصر التالي (البيانات تُكمَّل إلى مضاعفات 8).
 
 
-# تفك مصفوفة MATLAB: إذا كانت أرقاماً تُحفظ، وإذا كانت خلايا أو كائناً ندخل داخلها ونكمل.
-def _mat_matrix(data, out, depth):
-    sub = list(_mat_tags(data, 0, len(data)))
-    if len(sub) < 2:
-        return
-    cls = struct.unpack_from("<I", sub[0][1], 0)[0] & 0xFF
-    dims = np.frombuffer(sub[1][1], dtype="<i4")
-    if cls in range(6, 16):  # numeric array
-        t, d = sub[3] if len(sub) > 3 else sub[-1]
-        if t in _MI:
-            arr = np.frombuffer(d, dtype="<" + _MI[t])
-            if arr.size == int(np.prod(dims)):
-                out.append((depth, tuple(int(x) for x in dims), arr.reshape(tuple(dims[::-1])).T))
-    else:  # cell / struct / object
-        for t, d in sub[2:]:
-            if t == 14:
-                _mat_matrix(d, out, depth + 1)
+def _mat_matrix(data, out, depth):  # تفك مصفوفة MATLAB: الأرقام تُحفظ، والخلايا والكائنات ندخل داخلها.
+    sub = list(_mat_tags(data, 0, len(data)))  # أجزاء المصفوفة.
+    if len(sub) < 2:  # مصفوفة ناقصة.
+        return  # نتجاهلها.
+    cls = struct.unpack_from("<I", sub[0][1], 0)[0] & 0xFF  # نوع المصفوفة.
+    dims = np.frombuffer(sub[1][1], dtype="<i4")  # أبعادها.
+    if cls in range(6, 16):  # مصفوفة أرقام.
+        t, d = sub[3] if len(sub) > 3 else sub[-1]  # جزء البيانات.
+        if t in _MI:  # نوع أرقام معروف.
+            arr = np.frombuffer(d, dtype="<" + _MI[t])  # قراءة الأرقام.
+            if arr.size == int(np.prod(dims)):  # العدد يطابق الأبعاد.
+                out.append((depth, tuple(int(x) for x in dims), arr.reshape(tuple(dims[::-1])).T))  # نحفظ العمق والأبعاد والمصفوفة.
+    else:  # خلايا أو كائن.
+        for t, d in sub[2:]:  # العناصر الداخلية.
+            if t == 14:  # النوع 14 = مصفوفة.
+                _mat_matrix(d, out, depth + 1)  # نفكها بنفس الطريقة.
 
 
-# تقرأ ملف ملصقات Halmstad وترجع لكل إطار قائمة: (اسم الفئة، المربع [x, y, عرض, ارتفاع]).
-# في الملف كل إطار عبارة عن صف فيه علامة ثم أربع خلايا (خلية لكل فئة).
-def parse_halmstad_mat(path: Path) -> list[list[tuple[str, np.ndarray]]]:
-    """Per frame: list of (class name, box [x, y, w, h], 0-based pixels)."""
-    import scipy.io as sio
+def parse_halmstad_mat(path):  # ترجع لكل إطار قائمة: (اسم الفئة، المربع [x, y, عرض, ارتفاع]).
+    import scipy.io as sio  # مكتبة scipy لفتح ملف MATLAB.
 
     ws = sio.loadmat(str(path))["__function_workspace__"].tobytes()  # الجزء الذي يحتوي بيانات الكائن.
-    arrays: list = []
-    for t, d in _mat_tags(ws, 8, len(ws)):
-        if t == 14:
-            _mat_matrix(d, arrays, 0)
-    seq = [a for a in arrays if a[0] >= 4]
-    kinds = ["S" if a[1] == (6, 1) else "C" if (a[2].size == 0 or (len(a[1]) == 2 and a[1][1] == 4)) else "?"
-             for a in seq]
-    frames, i = [], 0
-    while i < len(seq):
-        if kinds[i] == "S" and i + 4 < len(seq) and all(k == "C" for k in kinds[i + 1:i + 5]):
-            row = []
-            for c in range(4):
-                cell = seq[i + 1 + c][2]
-                if cell.size:
-                    for b in np.atleast_2d(cell):
-                        row.append((HALMSTAD_COLUMNS[c], np.array([b[0] - 1, b[1] - 1, b[2], b[3]], np.float32)))  # MATLAB يبدأ العد من 1 وبايثون من 0، فنطرح 1.
-            frames.append(row)
-            i += 5
-        else:
-            i += 1
-    return frames
+    arrays = []  # كل المصفوفات الموجودة في الملف.
+    for t, d in _mat_tags(ws, 8, len(ws)):  # نقرأ العناصر.
+        if t == 14:  # مصفوفة.
+            _mat_matrix(d, arrays, 0)  # نفكها.
+    seq = [a for a in arrays if a[0] >= 4]  # المصفوفات العميقة هي صفوف الإطارات.
+    kinds = ["S" if a[1] == (6, 1) else "C" if (a[2].size == 0 or (len(a[1]) == 2 and a[1][1] == 4)) else "?"  # S = علامة بداية صف، C = خلية فئة،
+             for a in seq]  # لكل مصفوفة.
+    frames, i = [], 0  # الإطارات، وموضع القراءة.
+    while i < len(seq):  # نمر على المصفوفات.
+        if kinds[i] == "S" and i + 4 < len(seq) and all(k == "C" for k in kinds[i + 1:i + 5]):  # صف إطار: علامة ثم أربع خلايا.
+            row = []  # أجسام هذا الإطار.
+            for c in range(4):  # خلية لكل فئة.
+                cell = seq[i + 1 + c][2]  # محتوى الخلية.
+                if cell.size:  # فيها مربعات.
+                    for b in np.atleast_2d(cell):  # لكل مربع.
+                        row.append((HALMSTAD_COLUMNS[c], np.array([b[0] - 1, b[1] - 1, b[2], b[3]], np.float32)))  # MATLAB يبدأ العد من 1، فنطرح 1.
+            frames.append(row)  # نضيف الإطار.
+            i += 5  # الصف التالي.
+        else:  # ليس صفاً.
+            i += 1  # نتقدم.
+    return frames  # قائمة الإطارات.
 
 
-# تبحث عن ملف الملصقات بجانب الفيديو، مثل V_DRONE_001.mp4 ← V_DRONE_001_LABELS.mat.
-def find_labels(video: Path) -> Path | None:
-    """Halmstad convention: V_DRONE_001.mp4 → V_DRONE_001_LABELS.mat in the same folder."""
-    candidate = video.with_name(f"{video.stem}_LABELS.mat")
-    return candidate if candidate.is_file() else None
+def find_labels(video):  # تبحث عن ملف الملصقات بجانب الفيديو، مثل V_DRONE_001.mp4 ← V_DRONE_001_LABELS.mat.
+    candidate = video.with_name(f"{video.stem}_LABELS.mat")  # الاسم المتوقع.
+    return candidate if candidate.is_file() else None  # الملف إن وُجد.
 
 
-# تحوّل الملصقات إلى الصيغة التي يستخدمها التقييم: لكل إطار المربعات (x1, y1, x2, y2) وأرقام الفئات.
-def load_ground_truth(labels: Path) -> dict[int, tuple[np.ndarray, np.ndarray]]:
-    """{frame index: (boxes Nx4 xyxy, class ids N)} in the unified label space."""
-    if labels.suffix.lower() != ".mat":
-        raise ValueError("Only Halmstad MATLAB label files (*_LABELS.mat) are supported.")
-    gts = {}
-    for index, rows in enumerate(parse_halmstad_mat(labels)):
-        boxes = np.array([[b[0], b[1], b[0] + b[2], b[1] + b[3]] for _, b in rows], np.float32).reshape(-1, 4)
-        gts[index] = (boxes, np.array([CLASS_ID[name] for name, _ in rows], int))
-    return gts
+def load_ground_truth(labels):  # تحوّل الملصقات إلى صيغة التقييم: لكل إطار المربعات (x1, y1, x2, y2) وأرقام الفئات.
+    if labels.suffix.lower() != ".mat":  # ليس ملف MATLAB.
+        raise ValueError("Only Halmstad MATLAB label files (*_LABELS.mat) are supported.")  # رسالة خطأ.
+    gts = {}  # النتيجة.
+    for index, rows in enumerate(parse_halmstad_mat(labels)):  # لكل إطار.
+        boxes = np.array([[b[0], b[1], b[0] + b[2], b[1] + b[3]] for _, b in rows], np.float32).reshape(-1, 4)  # من (x, y, عرض, ارتفاع) إلى زوايا.
+        gts[index] = (boxes, np.array([CLASS_ID[name] for name, _ in rows], int))  # المربعات وأرقام الفئات.
+    return gts  # القاموس: رقم الإطار ← الملصقات.

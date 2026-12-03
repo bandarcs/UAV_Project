@@ -3,7 +3,7 @@ REM Run from the project folder even when Windows starts this file elsewhere.
 cd /d "%~dp0"
 setlocal
 if not exist "venv\Scripts\python.exe" (
-  echo Set up Python first. See docs\session_workflow.md.
+  echo Set up Python first. See README.md.
   pause
   exit /b 2
 )

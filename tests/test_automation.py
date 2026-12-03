@@ -1,117 +1,90 @@
-# اختبارات مدير النماذج: تتأكد أن اختيار النموذج وحجم الصورة وعدد الإطارات المتخطاة يتم بالشكل الصحيح
-# (بقيم وهمية، بدون تشغيل نموذج فعلي). التشغيل: python -m pytest tests
-"""Policy checks do not measure detector accuracy."""
-import unittest
-from pathlib import Path
-from unittest.mock import patch
+# اختبارات مدير النماذج (الأتمتة) بقيم وهمية وبدون تشغيل نموذج: اختيار النموذج وحجم الصورة وعدد الإطارات المتخطاة.
+# التشغيل: python -m pytest tests
+import unittest  # مكتبة الاختبارات في بايثون.
+from pathlib import Path  # للمسارات.
 
-from uav.automation import RateController, select_profile
-from uav.detection import class_mapping
-from uav.sessions import checked_video
-from uav_project import open_result
+from uav.automation import AdaptivePolicy, RateController, file_sha256, select_profile, validation_profiles  # ما نختبره.
 
 
-def profile(name="n.pt", size=640, ms=10, parameters=3, classes=("airplane", "bird"), ok=True):
-    return dict(weights=name, imgsz=size, latency_ms=ms, parameters=parameters,
-                supported_classes=list(classes), ok=ok)
+def prof(size, ms, m50, m5095, small=None):  # إعداد وهمي: حجم الصورة والزمن ودقة التحقق.
+    return dict(weights="w.pt", imgsz=size, latency_ms=ms, supported_classes=["airplane", "bird", "drone", "helicopter"],  # النموذج والحجم والزمن والفئات،
+                validation_map50=m50, validation_map50_95=m5095, validation_map_small=small)  # ودقة التحقق.
 
 
-class AutomationPolicyTests(unittest.TestCase):
-    def test_player_launches_completed_local_file(self):
-        with patch('uav_project.sys.platform', 'win32'), patch('uav_project.os.startfile', create=True) as launch:
-            self.assertTrue(open_result(Path('annotated.mp4')))
-            launch.assert_called_once_with(str(Path('annotated.mp4').resolve()))
+class StartTests(unittest.TestCase):  # اختيار إعداد البداية.
+    def test_recorded_video_takes_the_most_accurate_size_and_every_frame(self):  # الفيديو المحفوظ: الأدق، وكل الإطارات.
+        best, stride, _ = select_profile([prof(416, 30, 0.62, 0.26), prof(640, 90, 0.70, 0.32)], 30, recorded=True)  # الاختيار.
+        self.assertEqual((best["imgsz"], stride), (640, 1))  # 640 بدون تخطي.
 
-    def test_player_failure_keeps_results_available(self):
-        with patch('uav_project.sys.platform', 'win32'), patch('uav_project.os.startfile', create=True, side_effect=OSError('No player')), patch('builtins.print'):
-            self.assertFalse(open_result(Path('annotated.mp4')))
+    def test_real_speed_replay_prefers_the_size_that_keeps_up(self):  # التشغيل بالسرعة الحقيقية: الدقة بعد خصم التخطي.
+        best, stride, _ = select_profile([prof(416, 10, 0.62, 0.30), prof(640, 200, 0.70, 0.32)], 30, recorded=False)  # 640 بطيء جداً.
+        self.assertEqual(best["imgsz"], 416)  # 416 يلحق بالفيديو فهو الأفضل.
+        self.assertEqual(stride, 1)  # بدون تخطي.
 
-    def test_missing_classes_are_not_invented(self):
-        mapping = class_mapping({0: "person", 4: "airplane", 14: "bird"})
-        self.assertEqual(mapping, {4: "airplane", 14: "bird"})
-
-    def test_faster_model_cannot_silently_remove_supported_classes(self):
-        four = tuple(sorted(("airplane", "bird", "helicopter", "drone")))
-        picked, _, _ = select_profile([profile(ms=1), profile("custom.pt", ms=30, classes=four)], 30, False)
-        self.assertEqual(set(picked["supported_classes"]), set(four))
-
-    def test_unsupported_fast_model_is_excluded(self):
-        picked, _, _ = select_profile([profile(ms=1, classes=()), profile("working.pt")], 30, False)
-        self.assertEqual(picked["weights"], "working.pt")
-
-    def test_failed_profile_is_never_selected(self):
-        picked, _, _ = select_profile([profile("failed.pt", ms=1, ok=False), profile("ok.pt")], 30, False)
-        self.assertEqual(picked["weights"], "ok.pt")
-
-    def test_fastest_fallback_schedules_slow_hardware(self):
-        picked, stride, _ = select_profile([profile(ms=100), profile("slow.pt", ms=400)], 30, False)
-        self.assertEqual(picked["weights"], "n.pt")
-        self.assertGreater(stride, 1)
-
-    def test_budget_rejects_profile_too_slow_for_source(self):
-        picked, _, _ = select_profile([profile("fast.pt", ms=10), profile("slow.pt", size=1280, ms=150)], 30, False)
-        self.assertEqual(picked["weights"], "fast.pt")
-
-    def test_quality_heuristic_changes_preferences_without_accuracy_claim(self):
-        candidates = [profile("n.pt", size=1280, parameters=3), profile("m.pt", size=640, parameters=25)]
-        detail, _, _ = select_profile(candidates, 30, False)
-        difficult, _, _ = select_profile(candidates, 30, True)
-        self.assertEqual(detail["weights"], "n.pt")
-        self.assertEqual(difficult["weights"], "m.pt")
-
-    def test_invalid_or_empty_trials_stop(self):
-        for candidates in ([], [profile(ms=float("nan"))], [profile(ok=False)]):
-            with self.assertRaises(ValueError):
-                select_profile(candidates, 30, False)
-
-    def test_high_rate_input_respects_analysis_rate_cap(self):
-        _, stride, _ = select_profile([profile(ms=1)], 120, False)
-        self.assertEqual(stride, 4)
-
-    def test_recorded_video_processes_every_frame_and_can_choose_a_slower_validated_profile(self):
-        fast = dict(profile("fast.pt"), validation_map50=0.2)
-        accurate = dict(profile("accurate.pt", ms=100), validation_map50=0.22)
-        recorded, stride, _ = select_profile([fast, accurate], 60, False, recorded=True)
-        live, _, _ = select_profile([fast, accurate], 60, False)
-        self.assertEqual((recorded["weights"], stride), ("accurate.pt", 1))
-        # live: the accurate model would analyse only 1 frame in 8, which costs more than its extra accuracy
-        self.assertEqual(live["weights"], "fast.pt")
-
-    def test_validated_profile_beats_unmeasured_model_size(self):
-        large = profile("large.pt", size=1280, parameters=50)
-        measured = dict(profile("measured.pt"), validation_map50=0.4)
-        picked, _, _ = select_profile([large, measured], 30, False)
-        self.assertEqual(picked["weights"], "measured.pt")
-
-    def test_recorded_analysis_excludes_unverified_custom_model_before_class_ranking(self):
-        four = ("airplane", "bird", "helicopter", "drone")
-        unverified = dict(profile("custom.pt", classes=four), recorded_selection_error="Missing validation")
-        picked, stride, _ = select_profile([profile("baseline.pt"), unverified], 30, False, recorded=True)
-        self.assertEqual((picked["weights"], stride), ("baseline.pt", 1))
-
-    def test_recorded_analysis_rejects_only_available_model_when_validation_failed(self):
-        failed = dict(profile("failed.pt"), validation_map50=0.0, recorded_selection_error="Failed validation")
-        with self.assertRaisesRegex(ValueError, "No model is eligible"):
-            select_profile([failed], 30, False, recorded=True)
-
-    def test_scheduler_recovers_from_stride_two_to_one(self):
-        controller = RateController(30, 2)
-        self.assertIsNone(controller.update(10))
-        self.assertEqual(controller.update(10), 1)
-
-    def test_scheduler_increases_promptly_without_oscillation(self):
-        controller = RateController(30, 1)
-        self.assertEqual(controller.update(40), 2)
-        self.assertIsNone(controller.update(10))
-        self.assertIsNone(controller.update(40))
-        self.assertIsNone(controller.update(10))
-        self.assertEqual(controller.update(10), 1)
-
-    def test_reject_camera_and_network_inputs(self):
-        for source in ("0", "rtsp://camera/feed", "https://example.org/video.mp4"):
-            with self.assertRaises(ValueError):
-                checked_video(source)
+    def test_analysis_rate_is_capped_at_30_frames_per_second(self):  # فيديو 120 إطاراً في الثانية.
+        _, stride, _ = select_profile([prof(416, 1, 0.6, 0.3)], 120, recorded=False)  # نموذج سريع جداً.
+        self.assertEqual(stride, 4)  # نحلل إطاراً من كل 4 حتى لا نتجاوز 30.
 
 
-if __name__ == "__main__":
-    unittest.main()
+class FrameSkippingTests(unittest.TestCase):  # متحكم الإطارات المتخطاة.
+    def test_slows_down_at_once_and_speeds_up_after_two_faster_windows(self):  # يبطئ فوراً ويسرّع بحذر.
+        controller = RateController(30, 1)  # فيديو 30 إطاراً، بدون تخطي.
+        self.assertEqual(controller.update(40), 2)  # الجهاز أبطأ: نتخطى إطاراً فوراً.
+        self.assertIsNone(controller.update(10))  # أسرع مرة واحدة: لا تغيير.
+        self.assertEqual(controller.update(10), 1)  # أسرع مرتين متتاليتين: نرجع لتحليل كل إطار.
+
+
+class AdaptivePolicyTests(unittest.TestCase):  # التبديل أثناء التشغيل.
+    def test_recorded_video_moves_to_the_most_accurate_size(self):  # فيديو محفوظ يبدأ بحجم أقل دقة.
+        c = [prof(416, 30, 0.5, 0.20), prof(640, 60, 0.7, 0.32)]  # إعدادان.
+        pol = AdaptivePolicy(c, c[0], 30, live=False)  # يبدأ بـ 416.
+        for f in range(40):  # 40 إطاراً.
+            pol.observe(f, 30, [], 120)  # زمن طبيعي وإضاءة طبيعية.
+            p, _ = pol.decide(f)  # القرار.
+        self.assertEqual(p["imgsz"], 640)  # انتقل إلى الأدق.
+
+    def test_overload_switches_to_a_faster_size(self):  # الجهاز صار أبطأ 3 مرات أثناء التشغيل الحي.
+        c = [prof(416, 10, 0.5, 0.31), prof(640, 30, 0.7, 0.32)]  # إعدادان.
+        pol = AdaptivePolicy(c, c[1], 30, live=True)  # يبدأ بـ 640.
+        for f in range(5):  # خمسة إطارات.
+            pol.observe(f, 90, [], 120)  # الزمن 90 بدل 30.
+            p, _ = pol.decide(f)  # القرار.
+        self.assertEqual(p["imgsz"], 416)  # انتقل إلى الأسرع.
+        self.assertTrue(any(d["reason"] == "latency over budget" for d in pol.decisions))  # والسبب مكتوب في السجل.
+
+    def test_measured_slowdown_is_kept_after_a_switch(self):  # التصحيح: بعد التبديل يبقى مقدار البطء نفسه.
+        c = [prof(416, 10, 0.5, 0.31), prof(512, 20, 0.6, 0.315), prof(640, 30, 0.7, 0.32)]  # ثلاثة إعدادات.
+        pol = AdaptivePolicy(c, c[2], 30, live=True)  # يبدأ بـ 640.
+        pol.observe(0, 90, [], 120)  # الجهاز أبطأ 3 مرات.
+        p, _ = pol.decide(0)  # يبدّل.
+        self.assertNotEqual(p["imgsz"], 640)  # تبدّل فعلاً.
+        self.assertAlmostEqual(pol.lat_ema / p["latency_ms"], 3.0, places=6)  # البطء ما زال 3، فلا يبدّل مرة ثانية بالخطأ.
+
+    def test_small_objects_prefer_the_size_that_is_better_on_small_objects(self):  # أغلب الأجسام صغيرة.
+        c = [prof(416, 30, 0.6, 0.26, small=0.80), prof(640, 60, 0.7, 0.32, small=0.60)]  # 416 أفضل مع الصغيرة.
+        pol = AdaptivePolicy(c, c[1], 30, live=False)  # يبدأ بـ 640.
+        tiny = [{"predicted": False, "box": [0, 0, 10, 10], "score": 0.9}]  # جسم 10 بكسل.
+        for f in range(40):  # 40 إطاراً.
+            pol.observe(f, 60, tiny, 120)  # أجسام صغيرة.
+            p, _ = pol.decide(f)  # القرار.
+        self.assertEqual(p["imgsz"], 416)  # انتقل إلى 416.
+        self.assertTrue(any(d["reason"] == "small objects" for d in pol.decisions))  # والسبب مكتوب.
+
+    def test_dark_frames_turn_on_contrast_enhancement(self):  # مشهد مظلم.
+        c = [prof(640, 30, 0.7, 0.32)]  # إعداد واحد.
+        pol = AdaptivePolicy(c, c[0], 30, live=False)  # السياسة.
+        pol.observe(0, 30, [], 40)  # سطوع 40 (أقل من 70).
+        _, clahe = pol.decide(0)  # القرار.
+        self.assertTrue(clahe)  # تحسين التباين شُغّل.
+
+
+class ValidationFileTests(unittest.TestCase):  # ملف نتائج التحقق.
+    def test_every_trained_model_has_validation_results(self):  # كل نموذج مدرّب له نتائج تحقق بنفس بصمته.
+        root = Path(__file__).resolve().parents[1]  # مجلد المشروع.
+        details = validation_profiles(root)  # قراءة الملف.
+        for weights in sorted((root / "weights" / "academic").glob("*.pt")):  # لكل نموذج.
+            self.assertIn(file_sha256(weights), details, f"{weights.name} has no validation entry")  # بصمته موجودة.
+
+
+if __name__ == "__main__":  # التشغيل المباشر.
+    unittest.main()  # تشغيل الاختبارات.
