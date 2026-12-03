@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ملف المختبر (يعمل قبل التشغيل وليس أثناءه): هنا جهزنا البيانات ودرّبنا النماذج وقيّمناها.
+# الخطوات بالترتيب: تحويل فيديوهات Halmstad إلى صور وملصقات ← فحص البيانات وتنظيفها ← تقسيمها حسب المشهد
+# ← التدريب ← التقييم ← كتابة نتائج التحقق التي يستخدمها مدير النماذج أثناء التشغيل.
 """
 UAV Project - offline lab: data preparation, training, evaluation and validation profiles.
 
@@ -17,8 +20,7 @@ Commands (run from the project folder):
   python lab/uav_lab.py profile --exp H1_halmstadV_yolo11n_cpu --data halmstad_v --sizes 416 512 640 \
         --modality visible --install halmstad_visible_yolo11n.pt
 
-Every number written by this lab is measured. Online learning is NOT implemented: weights never change
-while the system runs.
+Every number written by this lab is measured. The trained weights never change while the system runs.
 """
 
 import argparse
@@ -32,18 +34,16 @@ import re
 import shutil
 import sys
 import time
-import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
-os.environ.setdefault("YOLO_VERBOSE", "False")
+os.environ.setdefault("YOLO_VERBOSE", "False")  # إخفاء الرسائل الكثيرة لمكتبة YOLO.
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # حتى يستطيع المختبر استخدام ملفات مجلد uav.
 from uav.config import CLASSES, CLASS_ID as CLS_ID  # noqa: E402
 from uav.datasets import parse_halmstad_mat  # noqa: E402
 from uav.detection import Detector  # noqa: E402
@@ -51,84 +51,60 @@ from uav.evaluation import SIZE_BUCKETS, box_iou, evaluate_detections  # noqa: E
 from uav.automation import file_sha256  # noqa: E402
 
 # =============================================================================
+# القسم 0: إعدادات المشروع والمسارات.
 # 0. PROJECT CONFIGURATION
 # =============================================================================
 ROOT = Path(__file__).resolve().parents[1]  # project folder (lab/ sits inside it)
+# البيانات الأصلية قبل التجهيز.
 DATA_RAW = ROOT / "data" / "raw"          # datasets are not shipped; see docs/dataset_sources.md
-DATA_PROC = ROOT / "data" / "processed"
+DATA_PROC = ROOT / "data" / "processed"  # البيانات بعد الفحص والتقسيم (جاهزة للتدريب).
+# سجل التجارب ونتائج التدريب والتقييم.
 EXP_DIR = ROOT / "lab" / "experiments"   # registry, runs, checkpoints, evaluations
 REPORT_DIR = ROOT / "lab" / "reports"
 WEIGHTS_DIR = ROOT / "weights"
-IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
-VID_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
+IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}  # امتدادات الصور المقبولة.
 
-
-# Object size buckets on sqrt(box area) in ORIGINAL image pixels.
-
-# COCO-pretrained baseline: only these COCO classes exist in our label space.
 
 # -----------------------------------------------------------------------------
-# Raw dataset sources (see docs/01_dataset_survey.md for the research behind them)
-#   format:          yolo | voc | coco | frames_csv | dvb_txt | antiuav_json
+# Raw dataset sources (see docs/dataset_sources.md)
+#   format:          yolo | frames_csv
 #   class_map:       original label (lower-case) -> unified label, None = drop
 #   group_regex:     capture group on the file stem = video/sequence id; frames of one
 #                    video never go to different splits (prevents data leakage)
 #   official_splits: keep the authors' train/val/test folders
 #   split_ratios:    train/val/test ratios used otherwise
 # -----------------------------------------------------------------------------
+# مصادر البيانات: لكل مصدر مكانه وصيغة ملصقاته وطريقة تحويل أسماء فئاته إلى فئاتنا ونسب التقسيم.
+# aod4: جرّبناه في النسخة الأولى. halmstad_vis: فيديوهات Halmstad العادية. halmstad_ir: فيديوهات Halmstad الحرارية.
+# group_regex يستخرج اسم الفيديو من اسم الصورة حتى تبقى صور الفيديو الواحد في مجموعة واحدة.
 SOURCES: dict[str, dict] = {
     "aod4": dict(root="data/raw/aod4", format="yolo",
-                 yolo_names=["airplane", "bird", "drone", "helicopter"],  # CONFIRM after download
+                 yolo_names=["airplane", "bird", "drone", "helicopter"],
                  class_map={"airplane": "airplane", "helicopter": "helicopter", "drone": "drone", "bird": "bird"},
                  group_regex="", official_splits=False, split_ratios=(0.70, 0.15, 0.15)),
-    "dut_antiuav": dict(root="data/raw/dut_antiuav", format="voc",
-                        class_map={"uav": "drone", "drone": "drone"},
-                        group_regex="", official_splits=True, split_ratios=(0.70, 0.15, 0.15)),
     "halmstad_vis": dict(root="data/raw/halmstad", format="frames_csv",
                          class_map={"airplane": "airplane", "helicopter": "helicopter", "drone": "drone", "bird": "bird"},
                          group_regex=r"^(.*)_f\d+$", official_splits=False, split_ratios=(0.70, 0.15, 0.15)),
     "halmstad_ir": dict(root="data/raw/halmstad_ir", format="frames_csv",
                         class_map={"airplane": "airplane", "helicopter": "helicopter", "drone": "drone", "bird": "bird"},
                         group_regex=r"^(.*)_f\d+$", official_splits=False, split_ratios=(0.70, 0.15, 0.15)),
-    "detfly": dict(root="data/raw/detfly", format="voc",
-                   class_map={"drone": "drone", "uav": "drone"},
-                   group_regex="", official_splits=False, split_ratios=(0.0, 0.0, 1.0)),
-    "antiuav_rgb": dict(root="data/raw/antiuav", format="antiuav_json", class_map={"drone": "drone"},
-                        group_regex=r"^(.*)_f\d+$", official_splits=False, split_ratios=(0.0, 0.0, 1.0),
-                        frame_stride=10),
-    "drone_vs_bird": dict(root="data/raw/drone_vs_bird", format="dvb_txt", class_map={"drone": "drone"},
-                          group_regex=r"^(.*)_f\d+$", official_splits=False, split_ratios=(0.0, 0.0, 1.0),
-                          frame_stride=10),
 }
 
 # -----------------------------------------------------------------------------
-# Planned experiments (brief §18-C/D/G). Training experiments are run with
-# `train --exp <ID>`; evaluation-only experiments (E5–E7) re-use trained models.
+# Training experiments run in this project. Each one is run with `train --exp <ID>`.
 # Hyper-parameters are explicit so every run is reproducible.
 # -----------------------------------------------------------------------------
+# الإعدادات الأساسية للتدريب (حجم الصورة، عدد الدورات، حجم الدفعة، معدل التعلم...)،
+# وكل تجربة تأخذها ثم تغيّر ما تحتاجه.
 _BASE_YOLO = dict(arch="yolo", imgsz=640, epochs=60, batch=16, optimizer="SGD", lr0=0.01,
                   momentum=0.937, weight_decay=5e-4, warmup_epochs=3, patience=15, seed=42,
                   cos_lr=False, close_mosaic=10)
-_BASE_DETR = dict(arch="rtdetr", imgsz=640, epochs=40, batch=8, optimizer="AdamW", lr0=1e-4,
-                  momentum=0.9, weight_decay=1e-4, warmup_epochs=3, patience=15, seed=42,
-                  cos_lr=False, close_mosaic=0)
-
+# تجارب التدريب التي نفذناها فعلاً (كلها على معالج بدون كرت شاشة):
+# H1: النموذج العادي، 6 دورات من أوزان COCO مع تجميد أول 10 طبقات.
+# H2: النموذج الحراري، 10 دورات بحجم صورة 320.
+# H3: تكملة تدريب H1 لـ 6 دورات بكل الطبقات (هو النموذج المستخدم في النظام).
+# H4: تكملة تدريب H3 لـ 3 دورات على Halmstad مع DroneNet (نموذج تجريبي).
 EXPERIMENTS: dict[str, dict] = {
-    # E1 — Dataset A (AOD4) + architecture comparison
-    "E1_aod4_yolo11n":  {**_BASE_YOLO, "group": "E1", "data": "aod4", "model": "yolo11n.pt"},
-    "E1_aod4_yolo11s":  {**_BASE_YOLO, "group": "E1", "data": "aod4", "model": "yolo11s.pt"},
-    "E1_aod4_yolo26s":  {**_BASE_YOLO, "group": "E1", "data": "aod4", "model": "yolo26s.pt"},
-    "E1_aod4_rtdetr-l": {**_BASE_DETR, "group": "E1", "data": "aod4", "model": "rtdetr-l.pt"},
-    # Resolution study (training at a higher image size)
-    "E1_aod4_yolo11s_960": {**_BASE_YOLO, "group": "E1", "data": "aod4", "model": "yolo11s.pt",
-                            "imgsz": 960, "batch": 8, "optional": True},
-    # E2 / E3 — Dataset B and C
-    "E2_dut_yolo11s":      {**_BASE_YOLO, "group": "E2", "data": "dut", "model": "yolo11s.pt"},
-    "E3_halmstad_yolo11s": {**_BASE_YOLO, "group": "E3", "data": "halmstad", "model": "yolo11s.pt"},
-    # E4 — combined compatible datasets
-    "E4_combined_yolo11s": {**_BASE_YOLO, "group": "E4", "data": "combined", "model": "yolo11s.pt"},
-    "E4_combined_rtdetr-l": {**_BASE_DETR, "group": "E4", "data": "combined", "model": "rtdetr-l.pt",
-                             "optional": True},
     # CPU runs on the real Halmstad data (done in this phase; short schedules because no GPU was available)
     # visible set: backbone frozen (first 10 layers) and image size 512 to fit a CPU-only time budget
     "H1_halmstadV_yolo11n_cpu":  {**_BASE_YOLO, "group": "H", "data": "halmstad_v", "model": "yolo11n.pt",
@@ -147,21 +123,18 @@ EXPERIMENTS: dict[str, dict] = {
                                   "workers": 2},
 }
 
-EVAL_PLAN = {
-    "E5": "Cross-dataset generalisation: every trained model on an unseen dataset (detfly / antiuav_rgb)",
-    "E6": "Small & distant objects: AP per size bucket (tiny/small/medium/large) + inference resolution + tiling",
-    "E7": "Lighting & background: AP per condition bucket (dark/normal/bright × clear-sky/cluttered)",
-}
-
 # =============================================================================
+# القسم 1: أدوات عامة يستخدمها باقي الملف.
 # 1. GENERAL UTILITIES
 # =============================================================================
 
 
+# تطبع رسالة مع الوقت الحالي.
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+# تحفظ البيانات في ملف JSON وتحوّل أنواع numpy إلى أنواع عادية.
 def save_json(obj: Any, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -180,6 +153,7 @@ def save_json(obj: Any, path: Path) -> None:
         json.dump(obj, f, indent=2, ensure_ascii=False, default=default)
 
 
+# تقرأ ملف JSON، وإذا لم يوجد ترجع القيمة الافتراضية.
 def load_json(path: Path, default=None):
     if not Path(path).exists():
         return default
@@ -187,6 +161,7 @@ def load_json(path: Path, default=None):
         return json.load(f)
 
 
+# تثبيت العشوائية (seed = 42) حتى يعطي التدريب والتقسيم النتيجة نفسها إذا أعدناه.
 def seed_everything(seed: int = 42) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -198,6 +173,7 @@ def seed_everything(seed: int = 42) -> None:
         pass
 
 
+# اختيار جهاز التدريب: كرت الشاشة إن وجد، وإلا المعالج.
 def select_device(pref: str = "auto") -> str:
     """'auto' → CUDA GPU ('0') if present, else Apple-Silicon GPU ('mps'), else 'cpu'."""
     import torch
@@ -210,11 +186,13 @@ def select_device(pref: str = "auto") -> str:
     return "cpu"
 
 
+# نوع الجهاز: cuda أو mps أو cpu.
 def device_kind(device: str) -> str:
     d = str(device).lower()
     return "mps" if d == "mps" else "cpu" if d == "cpu" else "cuda"
 
 
+# انتظار كرت الشاشة حتى ينهي عمله قبل قياس الزمن.
 def synchronize(device: str) -> None:
     import torch
     k = device_kind(device)
@@ -224,6 +202,7 @@ def synchronize(device: str) -> None:
         torch.mps.synchronize()
 
 
+# قياس أعلى استهلاك للذاكرة أثناء قياس السرعة.
 class MemoryMeter:
     """Peak memory in MB. CUDA → allocator peak; MPS → max sampled Metal driver memory;
     CPU → process RSS (labelled separately because it is not GPU memory)."""
@@ -254,6 +233,7 @@ class MemoryMeter:
         return {"cuda": "GPU", "mps": "GPU (MPS)", "cpu": "CPU RSS"}[self.kind]
 
 
+# معلومات الجهاز (النظام، المعالج، عدد الأنوية، كرت الشاشة، نسخ المكتبات)، تُحفظ مع كل تدريب وتقييم.
 def hardware_info(device: str) -> dict:
     import torch
     info = {"platform": platform.platform(), "python": platform.python_version(),
@@ -276,6 +256,7 @@ def hardware_info(device: str) -> dict:
     return info
 
 
+# بصمة قصيرة للبيانات، تتغير إذا تغيّرت أي صورة أو ملصق، فنعرف نسخة البيانات التي دُرّب عليها النموذج.
 def sha1_lines(lines) -> str:
     import hashlib
     h = hashlib.sha1()
@@ -286,6 +267,7 @@ def sha1_lines(lines) -> str:
 
 
 
+# عرض الصورة وارتفاعها بدون تحميلها كاملة.
 def image_size(path: Path) -> tuple[int, int]:
     from PIL import Image
     with Image.open(path) as im:
@@ -293,11 +275,13 @@ def image_size(path: Path) -> tuple[int, int]:
 
 
 # =============================================================================
+# القسم 2: قراءة البيانات من صيغها الأصلية وتحويلها إلى صيغة موحدة (صورة + مربعات + فئات).
 # 2. DATASET READERS  →  common sample format
 #    sample = {image, boxes (N,4 xyxy px), labels [str], group, split, w, h}
 # =============================================================================
 
 
+# إذا كان مسار الصورة فيه train أو val أو test نأخذ التقسيم منه.
 def _split_from_path(p: Path) -> str | None:
     parts = [x.lower() for x in p.parts]
     for name, canon in (("train", "train"), ("valid", "val"), ("val", "val"), ("test", "test")):
@@ -306,10 +290,7 @@ def _split_from_path(p: Path) -> str | None:
     return None
 
 
-def _index_images(root: Path) -> dict[str, Path]:
-    return {p.stem: p for p in root.rglob("*") if p.suffix.lower() in IMG_EXTS}
-
-
+# قارئ صيغة YOLO: لكل صورة ملف نصي، وكل سطر فيه: رقم الفئة ثم مركز المربع وعرضه وارتفاعه كنسب من حجم الصورة.
 def read_yolo(root: Path, cfg: dict) -> list[dict]:
     names = cfg["yolo_names"]
     out = []
@@ -318,7 +299,7 @@ def read_yolo(root: Path, cfg: dict) -> list[dict]:
         if "images" in parts:
             i = len(parts) - 1 - parts[::-1].index("images")
             parts[i] = "labels"
-        lbl = Path(*parts).with_suffix(".txt")
+        lbl = Path(*parts).with_suffix(".txt")  # ملف الملصقات المقابل للصورة في مجلد labels.
         try:
             w, h = image_size(img)
         except Exception:
@@ -331,81 +312,16 @@ def read_yolo(root: Path, cfg: dict) -> list[dict]:
                     continue
                 c, cx, cy, bw, bh = int(float(v[0])), *map(float, v[1:5])
                 labels.append(names[c].lower() if 0 <= c < len(names) else f"unknown_{c}")
-                boxes.append([(cx - bw / 2) * w, (cy - bh / 2) * h, (cx + bw / 2) * w, (cy + bh / 2) * h])
+                boxes.append([(cx - bw / 2) * w, (cy - bh / 2) * h, (cx + bw / 2) * w, (cy + bh / 2) * h])  # تحويل المربع إلى بكسلات (x1, y1, x2, y2).
         out.append(dict(image=img, boxes=np.array(boxes, dtype=np.float32).reshape(-1, 4), labels=labels,
                         split=_split_from_path(img), w=w, h=h))
     return out
 
 
-def read_voc(root: Path, cfg: dict) -> list[dict]:
-    images = _index_images(root)
-    out, seen = [], set()
-    for xml in sorted(root.rglob("*.xml")):
-        try:
-            t = ET.parse(xml).getroot()
-        except ET.ParseError:
-            continue
-        fname = (t.findtext("filename") or xml.stem)
-        img = images.get(Path(fname).stem) or images.get(xml.stem)
-        if img is None:
-            continue
-        seen.add(img)
-        boxes, labels = [], []
-        for o in t.findall("object"):
-            bb = o.find("bndbox")
-            if bb is None:
-                continue
-            labels.append((o.findtext("name") or "").strip().lower())
-            boxes.append([float(bb.findtext(k)) for k in ("xmin", "ymin", "xmax", "ymax")])
-        size = t.find("size")
-        w = int(float(size.findtext("width"))) if size is not None and size.findtext("width") else 0
-        h = int(float(size.findtext("height"))) if size is not None and size.findtext("height") else 0
-        if w <= 0 or h <= 0:
-            try:
-                w, h = image_size(img)
-            except Exception:
-                w = h = 0
-        out.append(dict(image=img, boxes=np.array(boxes, dtype=np.float32).reshape(-1, 4), labels=labels,
-                        split=_split_from_path(xml) or _split_from_path(img), w=w, h=h))
-    for img in images.values():  # background images without XML
-        if img not in seen:
-            try:
-                w, h = image_size(img)
-            except Exception:
-                w = h = 0
-            out.append(dict(image=img, boxes=np.zeros((0, 4), np.float32), labels=[],
-                            split=_split_from_path(img), w=w, h=h))
-    return out
-
-
-def read_coco(root: Path, cfg: dict) -> list[dict]:
-    out = []
-    for js in root.rglob("*.json"):
-        d = load_json(js)
-        if not isinstance(d, dict) or "images" not in d:
-            continue
-        cats = {c["id"]: c["name"].lower() for c in d.get("categories", [])}
-        anns = defaultdict(list)
-        for a in d.get("annotations", []):
-            anns[a["image_id"]].append(a)
-        for im in d["images"]:
-            img = js.parent / im["file_name"]
-            if not img.exists():
-                cand = list(root.rglob(Path(im["file_name"]).name))
-                if not cand:
-                    continue
-                img = cand[0]
-            b = [[a["bbox"][0], a["bbox"][1], a["bbox"][0] + a["bbox"][2], a["bbox"][1] + a["bbox"][3]]
-                 for a in anns[im["id"]]]
-            out.append(dict(image=img, boxes=np.array(b, np.float32).reshape(-1, 4),
-                            labels=[cats.get(a["category_id"], "?") for a in anns[im["id"]]],
-                            split=_split_from_path(js), w=im.get("width", 0), h=im.get("height", 0)))
-    return out
-
-
+# قارئ بيانات Halmstad بعد تحويلها: صور الإطارات في مجلد frames، والملصقات في labels.csv.
 def read_frames_csv(root: Path, cfg: dict) -> list[dict]:
     """root/frames/<video>/<video>_f000123.jpg + root/labels.csv (video,frame,label,x,y,w,h).
-    labels.csv comes from tools/halmstad_export_labels.m; frames from `extract-frames`."""
+    Both are written by the `convert-halmstad` command (convert_halmstad below)."""
     labels_csv = root / "labels.csv"
     ann = defaultdict(list)
     if labels_csv.exists():
@@ -417,7 +333,7 @@ def read_frames_csv(root: Path, cfg: dict) -> list[dict]:
     for img in sorted((root / "frames").rglob("*")):
         if img.suffix.lower() not in IMG_EXTS:
             continue
-        m = re.match(r"^(.*)_f(\d+)$", img.stem)
+        m = re.match(r"^(.*)_f(\d+)$", img.stem)  # اسم الصورة فيه اسم الفيديو ورقم الإطار، مثل V_DRONE_001_f000030.
         if not m:
             continue
         video, frame = m.group(1), int(m.group(2))
@@ -429,58 +345,10 @@ def read_frames_csv(root: Path, cfg: dict) -> list[dict]:
     return out
 
 
-def read_dvb_txt(root: Path, cfg: dict) -> list[dict]:
-    """Drone-vs-Bird: <video>.txt lines 'frame n x y w h cls [x y w h cls]...' + frames/<video>/..."""
-    out = []
-    for txt in sorted(root.glob("*.txt")):
-        video = txt.stem
-        ann = {}
-        for line in txt.read_text().splitlines():
-            v = line.split()
-            if len(v) < 2:
-                continue
-            fr, n = int(v[0]), int(v[1])
-            objs = [v[2 + 5 * k: 7 + 5 * k] for k in range(n)]
-            ann[fr] = [(o[4].lower(), *map(float, o[:4])) for o in objs if len(o) == 5]
-        for img in sorted((root / "frames" / video).glob("*")):
-            m = re.match(r"^(.*)_f(\d+)$", img.stem)
-            if not m or img.suffix.lower() not in IMG_EXTS:
-                continue
-            rows = ann.get(int(m.group(2)), [])
-            w, h = image_size(img)
-            out.append(dict(image=img, labels=[r[0] for r in rows],
-                            boxes=np.array([[x, y, x + bw, y + bh] for _, x, y, bw, bh in rows], np.float32).reshape(-1, 4),
-                            split=None, w=w, h=h))
-    return out
+READERS = dict(yolo=read_yolo, frames_csv=read_frames_csv)  # كل صيغة والقارئ الخاص بها.
 
 
-def read_antiuav_json(root: Path, cfg: dict) -> list[dict]:
-    """Anti-UAV: <seq>/visible.mp4 + visible.json {exist:[..], gt_rect:[[x,y,w,h],..]}"""
-    import cv2
-    stride = int(cfg.get("frame_stride", 10))
-    out = []
-    for js in sorted(root.rglob("visible.json")):
-        seq = js.parent.name
-        d = load_json(js)
-        vid = js.with_suffix(".mp4")
-        fdir = root / "frames" / seq
-        if not fdir.exists() and vid.exists():
-            extract_frames(vid, fdir, stride, prefix=seq)
-        for img in sorted(fdir.glob("*.jpg")):
-            fr = int(re.match(r"^.*_f(\d+)$", img.stem).group(1))
-            ok = fr < len(d["exist"]) and d["exist"][fr] and len(d["gt_rect"][fr]) == 4
-            x, y, bw, bh = d["gt_rect"][fr] if ok else (0, 0, 0, 0)
-            h, w = cv2.imread(str(img)).shape[:2]
-            out.append(dict(image=img, labels=["drone"] if ok else [],
-                            boxes=np.array([[x, y, x + bw, y + bh]] if ok else [], np.float32).reshape(-1, 4),
-                            split=None, w=w, h=h))
-    return out
-
-
-READERS = dict(yolo=read_yolo, voc=read_voc, coco=read_coco, frames_csv=read_frames_csv,
-               dvb_txt=read_dvb_txt, antiuav_json=read_antiuav_json)
-
-
+# تحفظ إطاراً من كل عدد من الإطارات (stride) كصورة JPG، واسم الصورة يحمل رقم الإطار الأصلي.
 def extract_frames(video: Path, out_dir: Path, stride: int = 5, prefix: str | None = None) -> int:
     """Save every `stride`-th frame as <prefix>_f000123.jpg (frame index = original index)."""
     import cv2
@@ -507,6 +375,8 @@ def extract_frames(video: Path, out_dir: Path, stride: int = 5, prefix: str | No
 # HELICOPTER] where each class cell is empty or a k x 4 array [x y w h] (1-based pixels).
 # Verified on one file per class: the box always sits in the column of the video's class.
 # -----------------------------------------------------------------------------
+# تحويل فيديوهات Halmstad: تقرأ ملصقات كل فيديو من ملف MATLAB، وتحفظ إطاراً من كل 30 إطاراً كصورة،
+# وتكتب مربعات تلك الإطارات في labels.csv، ثم تكتب تقريراً بعدد الفيديوهات والمربعات.
 def convert_halmstad(src: Path, out_root: Path, modality: str = "V", stride: int = 30,
                      classes: list[str] | None = None, max_per_class: int | None = None) -> dict:
     """Halmstad repository folder (Data/Video_V or Data/Video_IR) -> frames/ + labels.csv for `prepare`."""
@@ -525,12 +395,12 @@ def convert_halmstad(src: Path, out_root: Path, modality: str = "V", stride: int
         if not lab.exists():
             stats["missing_labels"] += 1
             continue
-        frames = parse_halmstad_mat(lab)
+        frames = parse_halmstad_mat(lab)  # قراءة الملصقات بالقارئ الذي كتبناه (uav/datasets.py).
         n = extract_frames(v, out_root / "frames" / v.stem, stride, prefix=v.stem)
         cap = cv2.VideoCapture(str(v))
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         cap.release()
-        if abs(len(frames) - total) > 2:
+        if abs(len(frames) - total) > 2:  # تحقق: عدد إطارات الملصقات يجب أن يساوي عدد إطارات الفيديو.
             stats["frame_count_mismatch"] += 1
         for f in range(0, min(total, len(frames)), stride):
             for c, b in frames[f]:
@@ -550,11 +420,14 @@ def convert_halmstad(src: Path, out_root: Path, modality: str = "V", stride: int
 
 
 # =============================================================================
+# القسم 3: فحص البيانات وتنظيفها: الصور التالفة، والمربعات الخاطئة، والفئات غير المعروفة، والتكرار.
 # 3. DATASET INSPECTION & VALIDATION
 #    corrupted files · annotation validity · class mapping · duplicates
 # =============================================================================
 
 
+# بصمة الصورة (perceptual hash): رقم من 64 بت يبقى متقارباً للصور المتشابهة حتى لو تغيّر حجمها أو جودتها.
+# نستخدمه لاكتشاف الصور شبه المتطابقة.
 def phash64(path: Path) -> int | None:
     """64-bit perceptual hash (DCT) — robust to resizing/compression."""
     import cv2
@@ -570,6 +443,7 @@ def phash64(path: Path) -> int | None:
 _POP8 = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
 
+# تبحث عن أزواج الصور التي تختلف بصمتها في 4 بتات أو أقل (أي صور متشابهة جداً).
 def hamming_neighbors(hashes: np.ndarray, thr: int, chunk: int = 512):
     """Yield (i, j) pairs with Hamming distance <= thr (i < j). Vectorised numpy popcount."""
     h8 = hashes.view(np.uint8).reshape(-1, 8)
@@ -585,6 +459,7 @@ def hamming_neighbors(hashes: np.ndarray, thr: int, chunk: int = 512):
     del h8
 
 
+# هل تحتوي الصورتان على الفئات نفسها في الأماكن نفسها تقريباً؟ (للتأكد أنهما شبه نسخة فعلاً).
 def same_objects(a, b) -> bool:
     """True if two samples contain the same classes at (almost) the same normalised positions."""
     if len(a["cls"]) != len(b["cls"]) or sorted(a["cls"].tolist()) != sorted(b["cls"].tolist()):
@@ -598,6 +473,7 @@ def same_objects(a, b) -> bool:
     return bool((d < 0.03).all())
 
 
+# أداة لتجميع العناصر المترابطة: إذا كانت أ تشبه ب، وب تشبه ج، فالثلاث في مجموعة واحدة.
 class UnionFind:
     def __init__(self, n):
         self.p = list(range(n))
@@ -614,6 +490,7 @@ class UnionFind:
             self.p[rb] = ra
 
 
+# فحص كل صورة وملصقاتها وتنظيفها، وإرجاع البيانات النظيفة مع تقرير بكل مشكلة وجدناها وعددها.
 def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr: int = 4) -> tuple[list[dict], dict]:
     """Validate every sample; return cleaned samples (unified labels) and an inspection report."""
     import cv2
@@ -628,7 +505,7 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
         # -- corrupted / unreadable files
         try:
             with Image.open(s["image"]) as im:
-                im.verify()
+                im.verify()  # التأكد أن ملف الصورة غير تالف.
             if cv2.imread(str(s["image"])) is None:
                 raise ValueError("cv2 cannot decode")
         except Exception as e:
@@ -642,7 +519,7 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
         for b, lab in zip(s["boxes"], s["labels"]):
             raw_classes[lab] += 1
             rep["annotations_raw"] += 1
-            if lab not in class_map:
+            if lab not in class_map:  # فئة غير معروفة في هذا المصدر.
                 rep["unknown_class"] += 1
                 issues["unknown_class"].append(f"{s['image'].name}: '{lab}'")
                 continue
@@ -653,11 +530,11 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
             if not all(map(math.isfinite, (x1, y1, x2, y2))):
                 rep["invalid_box_nan"] += 1
                 continue
-            if x1 < -2 or y1 < -2 or x2 > w + 2 or y2 > h + 2:
+            if x1 < -2 or y1 < -2 or x2 > w + 2 or y2 > h + 2:  # مربع خارج حدود الصورة يُقص إلى داخلها.
                 rep["box_out_of_bounds_clipped"] += 1
             x1, x2 = sorted((np.clip(x1, 0, w), np.clip(x2, 0, w)))
             y1, y2 = sorted((np.clip(y1, 0, h), np.clip(y2, 0, h)))
-            if (x2 - x1) < 1 or (y2 - y1) < 1:
+            if (x2 - x1) < 1 or (y2 - y1) < 1:  # مربع أصغر من بكسل واحد يُحذف.
                 rep["degenerate_box_removed"] += 1
                 issues["degenerate_box"].append(s["image"].name)
                 continue
@@ -671,7 +548,7 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
             keep = np.ones(len(boxes), bool)
             for i in range(len(boxes)):
                 if keep[i]:
-                    dup = (iou[i] > 0.95) & (labels == labels[i]) & (np.arange(len(boxes)) > i)
+                    dup = (iou[i] > 0.95) & (labels == labels[i]) & (np.arange(len(boxes)) > i)  # مربعان للجسم نفسه (تداخل أكثر من 95%) يُحذف أحدهما.
                     rep["duplicate_box_removed"] += int(dup.sum())
                     keep &= ~dup
             boxes, labels = boxes[keep], labels[keep]
@@ -689,7 +566,7 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
     import hashlib
     exact_drop, seen_md5 = set(), {}
     for i, s in enumerate(clean):
-        md5 = hashlib.md5(Path(s["image"]).read_bytes()).hexdigest()
+        md5 = hashlib.md5(Path(s["image"]).read_bytes()).hexdigest()  # الصور المتطابقة تماماً (نفس البايتات) تُحذف.
         if md5 in seen_md5:
             exact_drop.add(i)
             issues["exact_duplicate"].append(f"{s['image'].name} == {clean[seen_md5[md5]]['image'].name}")
@@ -703,7 +580,7 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
     hv = np.array([h if h is not None else 0 for h in hashes], dtype=np.uint64)
     uf = UnionFind(len(clean))
 
-    for i, j in hamming_neighbors(hv, near_dup_thr):
+    for i, j in hamming_neighbors(hv, near_dup_thr):  # الصور شبه المتطابقة لا تُحذف، بل توضع في مجموعة واحدة.
         if i in exact_drop or j in exact_drop:
             continue
         if same_objects(clean[i], clean[j]):
@@ -718,7 +595,7 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
     # Video datasets: different recordings of the same scene (same camera position, same
     # session) can contain near-identical frames. Videos linked by near-duplicate frames are
     # merged into one "scene" group, so a scene never appears in two splits.
-    if cfg.get("group_regex") and cfg.get("merge_scenes", True):
+    if cfg.get("group_regex") and cfg.get("merge_scenes", True):  # الفيديوهات المصورة من المشهد نفسه تُدمج في مجموعة مشهد واحدة.
         names = sorted({s["group"] for s in clean})
         gid = {g: k for k, g in enumerate(names)}
         guf = UnionFind(len(names))
@@ -741,12 +618,16 @@ def inspect_and_clean(samples: list[dict], cfg: dict, source: str, near_dup_thr:
 
 
 # =============================================================================
+# القسم 4: تقسيم البيانات إلى تدريب وتحقق واختبار بدون تسريب: كل مشهد كامل يذهب إلى قسم واحد فقط،
+# فلا يرى النموذج في الاختبار صورة شبه منسوخة من التدريب.
 # 4. LEAKAGE-SAFE TRAIN / VAL / TEST SPLIT
 #    Whole groups (videos, sequences, near-duplicate clusters) are assigned to a
 #    split; a greedy stratification keeps class proportions close to the target.
 # =============================================================================
 
 
+# توزيع المجموعات (المشاهد) على الأقسام بنسبة 70% تدريب و15% تحقق و15% اختبار تقريباً،
+# مع محاولة إبقاء نسب الفئات متقاربة في كل قسم.
 def group_split(samples: list[dict], ratios=(0.7, 0.15, 0.15), seed: int = 42) -> None:
     splits = ["train", "val", "test"]
     pre = [s for s in samples if s.get("split") in splits]
@@ -770,6 +651,7 @@ def group_split(samples: list[dict], ratios=(0.7, 0.15, 0.15), seed: int = 42) -
     rng = random.Random(seed)
     order = list(groups)
     rng.shuffle(order)
+    # نوزّع المجموعات الكبيرة أولاً.
     order.sort(key=lambda g: -gimg[g])  # big groups first (stable after shuffle)
     for g in order:
         best, best_score = 0, -1e18
@@ -778,7 +660,7 @@ def group_split(samples: list[dict], ratios=(0.7, 0.15, 0.15), seed: int = 42) -
                 continue
             need_c = ((target_c[k] - cur_c[k]) / (target_c[k] + 1e-9) * (gvec[g] > 0)).sum()
             need_i = (target_i[k] - cur_i[k]) / (target_i[k] + 1e-9)
-            score = need_c + 2.0 * need_i
+            score = need_c + 2.0 * need_i  # القسم الأكثر حاجة للصور والفئات يأخذ المجموعة.
             if score > best_score:
                 best, best_score = k, score
         cur_c[best] += gvec[g]
@@ -788,6 +670,7 @@ def group_split(samples: list[dict], ratios=(0.7, 0.15, 0.15), seed: int = 42) -
     _ = pre
 
 
+# تقرير التسريب: كم صورة في التحقق والاختبار هي شبه نسخة من صورة تدريب؟ (المطلوب صفر).
 def leakage_report(samples: list[dict], thr: int = 4) -> dict:
     """Count val/test images that are near-duplicates of a TRAIN image (should be ~0)."""
     train = [s for s in samples if s["split"] == "train"]
@@ -812,15 +695,17 @@ def leakage_report(samples: list[dict], thr: int = 4) -> dict:
     groups = defaultdict(set)
     for s in samples:
         groups[s["group"]].add(s["split"])
-    res["groups_in_multiple_splits"] = sum(1 for v in groups.values() if len(v) > 1)
+    res["groups_in_multiple_splits"] = sum(1 for v in groups.values() if len(v) > 1)  # عدد المجموعات الموزعة على أكثر من قسم (المطلوب صفر).
     return res
 
 
 # =============================================================================
-# 5. IMAGE CONDITIONS (shared by dataset analysis, E7 and the runtime analyser)
+# القسم 5: ظروف الصورة: الإضاءة (مظلمة، عادية، ساطعة) والخلفية (سماء صافية، مختلطة، مزدحمة).
+# 5. IMAGE CONDITIONS (brightness and background, used by the dataset analysis)
 # =============================================================================
 
 
+# تقيس سطوع الصورة وتباينها وحدّتها وكثافة الحواف فيها.
 def image_conditions(img_bgr: np.ndarray) -> dict:
     import cv2
     h, w = img_bgr.shape[:2]
@@ -833,6 +718,7 @@ def image_conditions(img_bgr: np.ndarray) -> dict:
                 edge_density=float((edges > 0).mean()))
 
 
+# تصنيف الصورة حسب الإضاءة والخلفية.
 def condition_buckets(c: dict) -> dict:
     light = "dark" if c["brightness"] < 70 else "bright" if c["brightness"] > 180 else "normal"
     bg = "clear_sky" if c["edge_density"] < 0.02 else "cluttered" if c["edge_density"] > 0.08 else "mixed"
@@ -840,10 +726,12 @@ def condition_buckets(c: dict) -> dict:
 
 
 # =============================================================================
+# القسم 6: بناء قاعدة البيانات النهائية بصيغة YOLO: صور + ملصقات + ملف data.yaml + بصمة نسخة البيانات.
 # 6. BUILD THE UNIFIED YOLO DATASET  (+ manifest, data.yaml, version hash)
 # =============================================================================
 
 
+# تجهيز البيانات كاملة: قراءة المصادر ← فحصها وتنظيفها ← تقسيمها ← فحص التسريب ← كتابة الصور والملصقات ← التحليل.
 def prepare_dataset(sources: list[str], name: str, copy: bool = False, inspect_only: bool = False,
                     seed: int = 42) -> Path:
     out = DATA_PROC / name
@@ -852,11 +740,11 @@ def prepare_dataset(sources: list[str], name: str, copy: bool = False, inspect_o
         cfg = SOURCES[src]
         root = ROOT / cfg["root"]
         if not root.exists():
-            raise SystemExit(f"Raw data for '{src}' not found at {root}. See docs/01_dataset_survey.md.")
+            raise SystemExit(f"Raw data for '{src}' not found at {root}. See docs/dataset_sources.md.")
         log(f"[{src}] reading ({cfg['format']}) …")
-        raw = READERS[cfg["format"]](root, cfg)
+        raw = READERS[cfg["format"]](root, cfg)  # قراءة المصدر بالقارئ المناسب لصيغته.
         log(f"[{src}] {len(raw)} images found — validating …")
-        clean, rep = inspect_and_clean(raw, cfg, src)
+        clean, rep = inspect_and_clean(raw, cfg, src)  # الفحص والتنظيف.
         if not cfg.get("official_splits"):
             group_split(clean, cfg["split_ratios"], seed)
         else:
@@ -868,7 +756,7 @@ def prepare_dataset(sources: list[str], name: str, copy: bool = False, inspect_o
         log(f"[{src}] valid={rep['counts'].get('images_valid', 0)} "
             f"corrupted={rep['counts'].get('corrupted_images', 0)} "
             f"exact_dup={rep['counts'].get('exact_duplicates_removed', 0)}")
-    leak = leakage_report(all_samples)
+    leak = leakage_report(all_samples)  # فحص التسريب بعد التقسيم.
     out.mkdir(parents=True, exist_ok=True)
     save_json({"sources": sources, "inspection": reports, "leakage_check": leak}, out / "inspection_report.json")
     if inspect_only:
@@ -887,7 +775,7 @@ def prepare_dataset(sources: list[str], name: str, copy: bool = False, inspect_o
                 shutil.copy2(s["image"], dst)
             else:
                 try:
-                    os.symlink(s["image"].resolve(), dst)
+                    os.symlink(s["image"].resolve(), dst)  # رابط للصورة بدل نسخها لتوفير المساحة.
                 except OSError:
                     shutil.copy2(s["image"], dst)
         w, h = s["w"], s["h"]
@@ -902,11 +790,11 @@ def prepare_dataset(sources: list[str], name: str, copy: bool = False, inspect_o
                                            (s["boxes"][:, 3] - s["boxes"][:, 1])).round(2).tolist(),
                              **cond, **condition_buckets(cond)))
         hash_lines.append(f"{s['split']}/{dst.name}:" + ";".join(lines))
-    version = sha1_lines(sorted(hash_lines))
+    version = sha1_lines(sorted(hash_lines))  # بصمة نسخة البيانات.
     yaml_txt = (f"# generated by lab/uav_lab.py prepare — dataset version {version}\n"
                 f"path: {out.resolve()}\ntrain: images/train\nval: images/val\ntest: images/test\n"
                 "names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(CLASSES)))
-    (out / "data.yaml").write_text(yaml_txt)
+    (out / "data.yaml").write_text(yaml_txt)  # الملف الذي تقرؤه مكتبة YOLO أثناء التدريب.
     save_json({"name": name, "version": version, "sources": sources, "created": time.strftime("%Y-%m-%d %H:%M"),
                "images": manifest}, out / "manifest.json")
     log(f"Dataset '{name}' ready (version {version}) → {out}")
@@ -915,10 +803,12 @@ def prepare_dataset(sources: list[str], name: str, copy: bool = False, inspect_o
 
 
 # =============================================================================
+# القسم 7: تحليل البيانات ورسومها: عدد الصور في كل قسم، توزيع الفئات، أحجام الأجسام، والإضاءة والخلفية.
 # 7. DATASET ANALYSIS & VISUALISATION
 # =============================================================================
 
 
+# تحسب إحصائيات البيانات وتحفظها في dataset_stats.json وترسم ستة رسوم في مجلد analysis.
 def analyze_dataset(name: str) -> dict:
     import matplotlib
     matplotlib.use("Agg")
@@ -941,7 +831,7 @@ def analyze_dataset(name: str) -> dict:
     total_cls = sum((ann[sp] for sp in splits), Counter())
     counts = [total_cls.get(i, 0) for i in range(len(CLASSES))]
     present = [c for c in counts if c > 0]
-    imbalance = (max(present) / min(present)) if present else float("nan")
+    imbalance = (max(present) / min(present)) if present else float("nan")  # نسبة عدم التوازن: أكثر فئة ÷ أقل فئة.
     all_sizes = np.array(sum(sizes.values(), []))
     bucket_cnt = {b: int(((all_sizes >= lo) & (all_sizes < hi)).sum()) for b, (lo, hi) in SIZE_BUCKETS.items()}
     stats = dict(images=dict(img_cnt), total_images=len(rows),
@@ -1008,10 +898,12 @@ def analyze_dataset(name: str) -> dict:
 
 
 # =============================================================================
-# 10. DATASET-LEVEL EVALUATION + SPEED BENCHMARK
+# القسم 8: تقييم النموذج على قسم من البيانات (تحقق أو اختبار) وقياس سرعته.
+# 8. DATASET-LEVEL EVALUATION + SPEED BENCHMARK
 # =============================================================================
 
 
+# تقرأ صور قسم معيّن وملصقاته الصحيحة.
 def load_split(name: str, split: str) -> tuple[list[dict], dict]:
     d = DATA_PROC / name
     man = load_json(d / "manifest.json")
@@ -1030,6 +922,7 @@ def load_split(name: str, split: str) -> tuple[list[dict], dict]:
     return rows, gts
 
 
+# قياس السرعة: تشغيل الكاشف على 100 صورة بعد 10 صور للتسخين، وحساب متوسط الزمن وعدد الإطارات في الثانية.
 def benchmark_speed(det: Detector, image_paths: list[Path], n: int = 100, warmup: int = 10) -> dict:
     """End-to-end latency per frame (pre-processing + inference + NMS/post-processing)."""
     import cv2
@@ -1056,6 +949,7 @@ def benchmark_speed(det: Detector, image_paths: list[Path], n: int = 100, warmup
                 memory_type=mem.label, frames=len(lat), device=det.device)
 
 
+# تحويل اسم التجربة أو اسم الملف إلى مسار ملف النموذج.
 def resolve_weights(w: str) -> str:
     """Accept an experiment id, a path, or an Ultralytics model name."""
     ckpt = EXP_DIR / "checkpoints" / f"{w}_best.pt"
@@ -1069,6 +963,8 @@ def resolve_weights(w: str) -> str:
     return w  # Ultralytics downloads official weights by name
 
 
+# تقييم نموذج على قسم من البيانات بنفس الكاشف المستخدم في النظام، وحساب mAP والدقة والاسترجاع وF1،
+# والنتيجة حسب حجم الجسم والإضاءة والخلفية، ثم قياس السرعة. النتيجة تُحفظ في lab/experiments/evals.
 def evaluate_model(weights: str, data: str, split: str = "test", imgsz: int = 640, tiles: bool = False,
                    clahe: bool = False, device: str = "auto", exp_id: str | None = None,
                    bench_frames: int = 100, tag: str = "") -> dict:
@@ -1079,7 +975,7 @@ def evaluate_model(weights: str, data: str, split: str = "test", imgsz: int = 64
         raise SystemExit(f"Split '{split}' of dataset '{data}' is empty.")
     dev = select_device(device)
     path = resolve_weights(weights)
-    det = Detector(path, imgsz=imgsz, device=dev, conf=0.001, tiles=tiles)
+    det = Detector(path, imgsz=imgsz, device=dev, conf=0.001, tiles=tiles)  # حد ثقة منخفض جداً لأن حساب mAP يحتاج كل الكشوف.
     name = f"{Path(path).stem}@{imgsz}" + ("+tiles" if tiles else "") + ("+clahe" if clahe else "")
     img_dir = DATA_PROC / data / "images" / split
     preds = {}
@@ -1090,14 +986,14 @@ def evaluate_model(weights: str, data: str, split: str = "test", imgsz: int = 64
         preds[r["file"]] = (b, c, sc)
         if (k + 1) % 500 == 0:
             log(f"  {k + 1}/{len(rows)}")
-    overall = evaluate_detections(gts, preds)
+    overall = evaluate_detections(gts, preds)  # التقييم العام بطريقة COCO.
     by_size = {b: evaluate_detections(gts, preds, area_range=rng) for b, rng in SIZE_BUCKETS.items()}
     by_cond = {}
     for key in ("lighting", "background"):
         for val in sorted(set(r[key] for r in rows)):
             ids = [r["file"] for r in rows if r[key] == val]
             by_cond[f"{key}={val}"] = evaluate_detections(gts, preds, image_ids=ids)
-    det.conf = 0.25
+    det.conf = 0.25  # قياس السرعة يتم بحد الثقة المستخدم في التشغيل.
     speed = benchmark_speed(det, [img_dir / r["file"] for r in rows], n=bench_frames)
     eval_id = (exp_id or Path(path).stem) + f"__{data}__{split}__{imgsz}" + \
         ("_tiles" if tiles else "") + ("_clahe" if clahe else "") + tag
@@ -1116,12 +1012,14 @@ def evaluate_model(weights: str, data: str, split: str = "test", imgsz: int = 64
     return res
 
 
-VALIDATION_FILE = ROOT / "docs" / "validation_profiles.json"
+VALIDATION_FILE = ROOT / "docs" / "validation_profiles.json"  # ملف نتائج التحقق الذي يقرؤه مدير النماذج.
 PROTOCOL = ("Scene-grouped validation split (no scene shared with training); COCO 101-point AP at IoU 0.5 and "
             "0.5:0.95; detections down to confidence 0.001; same detector settings as the runtime "
             "(class-agnostic NMS, IoU 0.5); scores apply only to the exact weights file (SHA-256) and input size.")
 
 
+# تقييم النموذج على قسم التحقق عند كل حجم صورة، وحفظ النتائج في validation_profiles.json مربوطة ببصمة الملف،
+# فيعرف مدير النماذج أثناء التشغيل دقة كل إعداد قبل أن يختاره.
 def build_validation_profiles(weights: str, data: str, sizes: list[int], modality: str, install: str | None = None,
                               device: str = "auto", exp_id: str | None = None) -> dict:
     """Measure each input size on the VALIDATION split and record it for the runtime Model Manager."""
@@ -1131,7 +1029,7 @@ def build_validation_profiles(weights: str, data: str, sizes: list[int], modalit
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
         path = target
-    digest = file_sha256(path)
+    digest = file_sha256(path)  # بصمة ملف النموذج.
     store = load_json(VALIDATION_FILE, {}) or {}
     store["protocol"] = PROTOCOL
     store.setdefault("map50_by_weights_sha256", {})
@@ -1158,11 +1056,13 @@ def build_validation_profiles(weights: str, data: str, sizes: list[int], modalit
 
 
 # =============================================================================
-# 11. EXPERIMENT REGISTRY (reproducibility) + optional MLflow
+# القسم 9: سجل التجارب: لكل تدريب تاريخه وبياناته ونموذجه وإعداداته وزمنه والجهاز ونتيجته.
+# 9. EXPERIMENT REGISTRY (reproducibility)
 # =============================================================================
 REGISTRY = EXP_DIR / "registry.json"
 
 
+# تحديث سجل التجارب (registry.json) ونسخة منه بصيغة CSV تُفتح في Excel.
 def registry_update(exp_id: str, **fields) -> None:
     reg = load_json(REGISTRY, {})
     e = reg.get(exp_id, {"experiment_id": exp_id})
@@ -1180,43 +1080,25 @@ def registry_update(exp_id: str, **fields) -> None:
             wr.writerow(v)
 
 
-def mlflow_log(exp_id: str, params: dict, metrics: dict, artifacts: list[Path]) -> None:
-    """Optional MLflow tracking (SQLite backend). View with:
-    mlflow ui --backend-store-uri sqlite:///experiments/mlflow.db"""
-    try:
-        import mlflow
-        EXP_DIR.mkdir(exist_ok=True)
-        mlflow.set_tracking_uri(f"sqlite:///{(EXP_DIR / 'mlflow.db').resolve()}")
-        mlflow.set_experiment("UAV-Project")
-        with mlflow.start_run(run_name=exp_id):
-            mlflow.log_params({k: v for k, v in params.items() if isinstance(v, (int, float, str, bool))})
-            mlflow.log_metrics({k: float(v) for k, v in metrics.items()
-                                if isinstance(v, (int, float)) and math.isfinite(v)})
-            for a in artifacts:
-                if Path(a).exists():
-                    mlflow.log_artifact(str(a))
-        log("MLflow run logged → experiments/mlflow.db")
-    except Exception as e:  # tracking must never break training
-        log(f"MLflow logging skipped: {e}")
-
-
 # =============================================================================
-# 12. TRAINING (offline)  — transfer learning from COCO-pretrained weights
+# القسم 10: التدريب بنقل التعلم: نبدأ من أوزان مدرّبة مسبقاً على COCO ونكمل التدريب على بياناتنا.
+# 10. TRAINING (offline)  — transfer learning from COCO-pretrained weights
 # =============================================================================
 
 
-def train_experiment(exp_id: str, device: str = "auto", overrides: dict | None = None, use_mlflow: bool = False,
+# تدريب تجربة من قائمة EXPERIMENTS: تسجيل الإعدادات ← التدريب (أو إكماله إذا توقف) ← حساب زمن التدريب
+# ← حفظ أفضل نموذج ← رسم منحنيات التدريب ← التقييم على التحقق والاختبار.
+def train_experiment(exp_id: str, device: str = "auto", overrides: dict | None = None,
                      evaluate_after: bool = True) -> dict:
-    from ultralytics import YOLO, RTDETR, settings
-    settings.update({"mlflow": False})  # we log to MLflow ourselves with full metadata
+    from ultralytics import YOLO
     if exp_id not in EXPERIMENTS:
         raise SystemExit(f"Unknown experiment {exp_id}. See: python lab/uav_lab.py experiments --list")
     cfg = {**EXPERIMENTS[exp_id], **(overrides or {})}
-    data_yaml = DATA_PROC / cfg["data"] / "data.yaml"
+    data_yaml = DATA_PROC / cfg["data"] / "data.yaml"  # ملف البيانات الذي جهزناه بأمر prepare.
     if not data_yaml.exists():
         raise SystemExit(f"Dataset '{cfg['data']}' not prepared yet (missing {data_yaml}).")
     dev = select_device(device)
-    seed_everything(cfg["seed"])
+    seed_everything(cfg["seed"])  # تثبيت العشوائية.
     hw = hardware_info(dev)
     version = load_json(DATA_PROC / cfg["data"] / "manifest.json")["version"]
     weights = resolve_weights(cfg["model"])
@@ -1230,15 +1112,15 @@ def train_experiment(exp_id: str, device: str = "auto", overrides: dict | None =
     prev = load_json(REGISTRY, {}).get(exp_id, {})
     done_epochs = len(list(csv.DictReader(open(run_dir / "results.csv")))) if (run_dir / "results.csv").exists() else 0
     t0 = time.time() - float(prev.get("elapsed_before_resume_s", 0))
-    if last.exists() and 0 < done_epochs < cfg["epochs"]:
+    if last.exists() and 0 < done_epochs < cfg["epochs"]:  # إذا انقطع التدريب يكمل من آخر نقطة حُفظت.
         # interrupted run: continue from the last checkpoint (same optimizer state and schedule)
         log(f"Resuming {exp_id} from epoch {done_epochs} ({last})")
-        model = (RTDETR if cfg["arch"] == "rtdetr" else YOLO)(str(last))
+        model = YOLO(str(last))
         model.train(resume=True)
     else:
-        model = (RTDETR if cfg["arch"] == "rtdetr" else YOLO)(weights)
+        model = YOLO(weights)
         log(f"Training {exp_id}: {cfg['model']} on {cfg['data']} (v{version}) | device={dev} ({hw['accelerator']})")
-        model.train(data=str(data_yaml), epochs=cfg["epochs"], imgsz=cfg["imgsz"], batch=cfg["batch"],
+        model.train(data=str(data_yaml), epochs=cfg["epochs"], imgsz=cfg["imgsz"], batch=cfg["batch"],  # التدريب الفعلي بمكتبة Ultralytics.
                     optimizer=cfg["optimizer"], lr0=cfg["lr0"], momentum=cfg["momentum"],
                     weight_decay=cfg["weight_decay"], warmup_epochs=cfg["warmup_epochs"],
                     patience=cfg["patience"] or 100, seed=cfg["seed"], deterministic=True, cos_lr=cfg["cos_lr"],
@@ -1256,18 +1138,18 @@ def train_experiment(exp_id: str, device: str = "auto", overrides: dict | None =
             if t < prev_t:
                 total += prev_t
             prev_t = t
-        train_hours = (total + prev_t) / 3600
+        train_hours = (total + prev_t) / 3600  # زمن التدريب بالساعات من سجل المكتبة نفسها.
     else:
         train_hours = (time.time() - t0) / 3600
     save_dir = Path(model.trainer.save_dir)
     best = save_dir / "weights" / "best.pt"
     ckpt = EXP_DIR / "checkpoints" / f"{exp_id}_best.pt"
     ckpt.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(best if best.exists() else save_dir / "weights" / "last.pt", ckpt)
+    shutil.copy2(best if best.exists() else save_dir / "weights" / "last.pt", ckpt)  # حفظ أفضل نموذج حسب نتيجة التحقق.
     # parse training log
     hist = list(csv.DictReader(open(save_dir / "results.csv"))) if (save_dir / "results.csv").exists() else []
     hist = [{k.strip(): v for k, v in r.items()} for r in hist]
-    best_row = max(hist, key=lambda r: float(r.get("metrics/mAP50-95(B)", 0) or 0)) if hist else {}
+    best_row = max(hist, key=lambda r: float(r.get("metrics/mAP50-95(B)", 0) or 0)) if hist else {}  # الدورة صاحبة أعلى mAP50-95 على التحقق.
     val = dict(val_map50=float(best_row.get("metrics/mAP50(B)", "nan") or "nan"),
                val_map50_95=float(best_row.get("metrics/mAP50-95(B)", "nan") or "nan"),
                val_precision=float(best_row.get("metrics/precision(B)", "nan") or "nan"),
@@ -1278,9 +1160,6 @@ def train_experiment(exp_id: str, device: str = "auto", overrides: dict | None =
                     train_gpu_hours=round(train_hours, 3) if device_kind(dev) != "cpu" else 0.0,
                     checkpoint=str(ckpt.relative_to(ROOT)), run_dir=str(save_dir.relative_to(ROOT)), **val)
     log(f"Done in {train_hours:.2f} h → {ckpt}  (val mAP50-95={val['val_map50_95']:.3f})")
-    if use_mlflow:
-        mlflow_log(exp_id, cfg, {**val, "train_hours": train_hours},
-                   [ckpt, save_dir / "results.csv", REPORT_DIR / "figures" / f"train_{exp_id}.png"])
     if evaluate_after:
         for sp in ("val", "test"):
             r = evaluate_model(exp_id, cfg["data"], sp, imgsz=cfg["imgsz"], device=device, exp_id=exp_id)
@@ -1289,6 +1168,7 @@ def train_experiment(exp_id: str, device: str = "auto", overrides: dict | None =
     return load_json(REGISTRY)[exp_id]
 
 
+# رسم منحنيات التدريب: خسارة التدريب، وخسارة التحقق، ومقاييس التحقق لكل دورة.
 def plot_training_curves(results_csv: Path, out_png: Path, title: str) -> None:
     if not results_csv.exists():
         return
@@ -1319,22 +1199,23 @@ def plot_training_curves(results_csv: Path, out_png: Path, title: str) -> None:
 
 
 # =============================================================================
+# أوامر المختبر التي تُكتب في الطرفية (Terminal).
 # COMMAND-LINE INTERFACE
 # =============================================================================
 
 
+# تطبع قائمة تجارب التدريب وحالة كل تجربة وزمن تدريبها.
 def cmd_experiments(a):
     reg = load_json(REGISTRY, {})
     print(f"{'ID':28s} {'group':6s} {'data':12s} {'model':14s} {'imgsz':5s} {'ep':4s} {'status':10s} {'train h':8s}")
     for k, v in EXPERIMENTS.items():
         e = reg.get(k, {})
         print(f"{k:28s} {v['group']:6s} {v['data']:12s} {v['model']:14s} {v['imgsz']:<5d} {v['epochs']:<4d} "
-              f"{e.get('status', 'planned'):10s} {str(e.get('train_hours', '-')):8s}")
-    print("\nEvaluation-only experiments:")
-    for k, v in EVAL_PLAN.items():
-        print(f"  {k}: {v}")
+              f"{e.get('status', 'not run'):10s} {str(e.get('train_hours', '-')):8s}")
 
 
+# قراءة الأمر المكتوب وتشغيل الدالة المناسبة: extract-frames, convert-halmstad, prepare, analyze,
+# experiments, train, evaluate, profile.
 def main():
     ap = argparse.ArgumentParser(description="UAV Project offline lab", formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--device", default="auto", help="auto | cpu | mps | 0 (CUDA GPU index)")
@@ -1357,7 +1238,7 @@ def main():
     s.add_argument("--seed", type=int, default=42)
     s = sub.add_parser("analyze", help="dataset statistics and plots")
     s.add_argument("--name", required=True)
-    s = sub.add_parser("experiments", help="planned experiments and their status")
+    s = sub.add_parser("experiments", help="training experiments and their status")
     s.add_argument("--list", action="store_true")
     s = sub.add_parser("train", help="offline training of one or more experiments")
     s.add_argument("--exp", required=True, nargs="+")
@@ -1366,7 +1247,6 @@ def main():
     s.add_argument("--imgsz", type=int)
     s.add_argument("--fraction", type=float)
     s.add_argument("--workers", type=int)
-    s.add_argument("--mlflow", action="store_true")
     s.add_argument("--no-eval", action="store_true")
     s = sub.add_parser("evaluate", help="metrics + speed of a model on a dataset split")
     s.add_argument("--exp")
@@ -1399,7 +1279,7 @@ def main():
         ov = {k: v for k, v in dict(epochs=a.epochs, batch=a.batch, imgsz=a.imgsz, fraction=a.fraction,
                                     workers=a.workers).items() if v is not None}
         for e in a.exp:
-            train_experiment(e, a.device, ov, a.mlflow, not a.no_eval)
+            train_experiment(e, a.device, ov, not a.no_eval)
     elif a.cmd == "evaluate":
         w = a.exp or a.weights
         if not w:

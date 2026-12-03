@@ -1,3 +1,5 @@
+# أداة تدريب ومقارنة النماذج (من النسخة الأولى): تدرّب نموذجاً أو أكثر على البيانات نفسها
+# وتكتب نتائج كل نموذج (mAP، الدقة، الاسترجاع، السرعة، زمن التدريب) في ملف CSV.
 """Train and compare Ultralytics YOLO models on an explicitly selected dataset.
 
 A dataset YAML must be provided with --data. Review its class names before
@@ -27,7 +29,7 @@ except ImportError as exc:
     ) from exc
 
 
-CSV_FIELDS = [
+CSV_FIELDS = [  # أعمدة جدول المقارنة.
     "model",
     "mAP50",
     "mAP50_95",
@@ -42,6 +44,7 @@ CSV_FIELDS = [
 ]
 
 
+# خيارات التشغيل: البيانات، النماذج، عدد الدورات، حجم الصورة، حجم الدفعة...
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Fine-tune and compare YOLO models on an explicitly selected labelled dataset."
@@ -98,6 +101,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# قراءة مقياس واحد من نتائج Ultralytics.
 def metric_value(metrics: Any, name: str) -> float:
     """Read an Ultralytics detection metric and return a plain float."""
     value = getattr(metrics.box, name, None)
@@ -106,6 +110,7 @@ def metric_value(metrics: Any, name: str) -> float:
     return float(value)
 
 
+# إضافة صف نتائج نموذج إلى ملف CSV.
 def append_csv(path: Path, row: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # The file header is written once before training; use plain UTF-8 here so
@@ -115,6 +120,7 @@ def append_csv(path: Path, row: dict[str, Any]) -> None:
         writer.writerow(row)
 
 
+# حفظ سجل التدريب في ملف JSON.
 def save_training_record(path: Path, record: dict[str, Any]) -> None:
     temporary = path.with_suffix(".tmp")
     try:
@@ -124,6 +130,7 @@ def save_training_record(path: Path, record: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
+# التحقق من الخيارات، ثم تدريب كل نموذج وتقييمه وحفظ نتيجته.
 def main() -> int:
     args = parse_args()
     if args.epochs < 1:

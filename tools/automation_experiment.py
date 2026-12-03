@@ -1,3 +1,5 @@
+# أداة تجربة الأتمتة: تقارن النظام التلقائي بإعدادات ثابتة (حجم 416 و640) على فيديوهات اختبار معلّمة،
+# في ثلاث حالات: الفيديو العادي، وجهاز أبطأ 3 مرات، وإضاءة منخفضة. نتائجها في جدول 6.6 في التقرير.
 """Fixed versus automatic processing on labelled test videos, under three conditions.
 
   normal       the video as recorded
@@ -26,13 +28,15 @@ sys.path.insert(0, str(ROOT))
 from uav.pipeline import run  # noqa: E402
 
 
+# تعتيم الإطار إلى 35% من سطوعه لمحاكاة الإضاءة المنخفضة.
 def darken(frame):
     return (frame.astype(np.float32) * 0.35).astype(np.uint8)
 
 
-SCENARIOS = {"normal": dict(), "constrained": dict(slowdown=3.0), "low_light": dict(frame_transform=darken)}
+SCENARIOS = {"normal": dict(), "constrained": dict(slowdown=3.0), "low_light": dict(frame_transform=darken)}  # الحالات الثلاث: عادي، جهاز أبطأ، إضاءة منخفضة.
 
 
+# لكل فيديو ولكل حالة: تشغيل النظام التلقائي ثم الإعدادات الثابتة، وحساب F1 والسرعة ونسبة الإطارات المحللة.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--videos", nargs="+", required=True)
@@ -45,18 +49,18 @@ def main():
     for video in map(Path, a.videos):
         profiles = None
         for scenario, kw in SCENARIOS.items():
-            modes = [("adaptive", None)] + [(f"fixed_{s}", (a.weights, s)) for s in a.fixed]
+            modes = [("adaptive", None)] + [(f"fixed_{s}", (a.weights, s)) for s in a.fixed]  # التلقائي + الإعدادات الثابتة.
             for mode, fixed in modes:
                 out = a.out / video.stem / scenario / mode
                 if (out / "summary.json").exists():
                     s = json.loads((out / "summary.json").read_text())
                 else:
                     s = run(video, out, ROOT, rate_limited=True, fixed=fixed, profiles=profiles, **kw)
-                    profiles = json.loads((out / "calibration.json").read_text())
+                    profiles = json.loads((out / "calibration.json").read_text())  # نعيد استخدام المعايرة نفسها لكل التشغيلات حتى تكون المقارنة عادلة.
                 acc = s.get("accuracy", {})
                 c = acc.get("at_confidence_0.25", {})
                 frame_ms = [float(r["frame_ms"]) for r in csv.DictReader(open(out / "frames.csv"))]
-                budget = 1000 / s["source_properties"]["fps"]
+                budget = 1000 / s["source_properties"]["fps"]  # الوقت المتاح لكل إطار حتى نلحق بسرعة الفيديو.
                 rows.append(dict(video=video.stem, scenario=scenario, mode=mode,
                                  f1=c.get("f1"), precision=c.get("precision"), recall=c.get("recall"),
                                  map50=acc.get("map50"), fps=round(s["end_to_end_processing_fps"], 2),

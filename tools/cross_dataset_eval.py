@@ -1,3 +1,5 @@
+# أداة الاختبار على بيانات أخرى: تختبر النموذج على قواعد بيانات لم يتدرب عليها لمعرفة قدرته على التعميم:
+# DroneNet (صور درون قريبة) وPASCAL VOC 2007 (صور طائرات وطيور). نتائجها في جدول 6.7 في التقرير.
 """Test a trained model on datasets it never saw in training.
 
 Supported datasets
@@ -33,9 +35,10 @@ from uav.config import CLASS_ID  # noqa: E402
 from uav.detection import Detector, select_device  # noqa: E402
 from uav.evaluation import counts_at_threshold, evaluate_detections  # noqa: E402
 
-VOC_MAP = {"aeroplane": "airplane", "bird": "bird"}
+VOC_MAP = {"aeroplane": "airplane", "bird": "bird"}  # فئات VOC التي تقابل فئاتنا.
 
 
+# قراءة صور الاختبار في DroneNet وملصقاتها (صيغة YOLO، فئة درون فقط).
 def load_dronenet(root: Path):
     items = []
     for line in (root / "test.txt").read_text().split():
@@ -54,6 +57,7 @@ def load_dronenet(root: Path):
     return items, ["drone"]
 
 
+# قراءة صور اختبار VOC 2007 التي فيها طائرة أو طير، مع ترك الأجسام المعلّمة صعبة (difficult) كما في بروتوكول VOC.
 def load_voc(root: Path):
     items = []
     for line in (root / "ImageSets" / "Main" / "test.txt").read_text().split():
@@ -71,6 +75,7 @@ def load_voc(root: Path):
     return items, ["airplane", "bird"]
 
 
+# تشغيل النموذج على كل الصور، ثم حساب mAP@50، والدقة والاسترجاع وF1 عند ثقة 25%، وحفظ النتيجة.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dataset", choices=["dronenet", "voc"])
@@ -79,7 +84,7 @@ def main():
     ap.add_argument("--imgsz", type=int, default=640)
     a = ap.parse_args()
     items, classes = (load_dronenet if a.dataset == "dronenet" else load_voc)(Path(a.root))
-    det = Detector(a.weights, imgsz=a.imgsz, device=select_device("auto"), conf=0.001)
+    det = Detector(a.weights, imgsz=a.imgsz, device=select_device("auto"), conf=0.001)  # حد ثقة منخفض لحساب mAP.
     gts, preds = {}, {}
     t0 = time.perf_counter()
     for i, (img, boxes, cls) in enumerate(items):
