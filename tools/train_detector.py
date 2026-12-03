@@ -1,3 +1,4 @@
+# أداة تدريب نموذج واحد: تستخدم أداة compare_models.py نفسها لكن لنموذج واحد.
 """Train one detector using the shared, validated training/evaluation pipeline.
 
 Example: python tools/train_detector.py --data reviewed/data.yaml --model yolov8n.pt

@@ -1,3 +1,5 @@
+# أداة فحص البيانات (من النسخة الأولى): تفحص صوراً معلّمة بصيغة YOLO وتقسمها حسب التسلسل
+# حتى لا تقع صور التسلسل الواحد في التدريب والاختبار معاً.
 """Check a labelled image dataset and prepare sequence-safe YOLO splits.
 
 This offline utility never trains a model or creates labels from predictions.
@@ -22,6 +24,7 @@ from PIL import Image
 SPLITS = ('train', 'val', 'test')
 
 
+# تقرأ ملف ملصقات YOLO وتتأكد من كل سطر: خمس قيم، ورقم فئة صحيح، وإحداثيات بين 0 و1.
 def read_labels(path: Path, classes: list[str]) -> list[int]:
     if not path.is_file():
         raise ValueError(f'Missing label file: {path}. An empty file must explicitly mark a negative image.')
@@ -44,6 +47,7 @@ def read_labels(path: Path, classes: list[str]) -> list[int]:
     return ids
 
 
+# تقرأ ملف CSV فيه الصور وملصقاتها وتسلسلها، وتفحصها، ثم تقسمها إلى تدريب وتحقق واختبار حسب التسلسل.
 def prepare(manifest: Path, output: Path, classes: list[str], source_url: str,
             license_name: str, seed: int = 42, materialize: bool = False) -> dict:
     manifest, output = manifest.resolve(), output.resolve()
@@ -155,6 +159,7 @@ def prepare(manifest: Path, output: Path, classes: list[str], source_url: str,
     return summary
 
 
+# قراءة الخيارات من سطر الأوامر وتشغيل الفحص.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', type=Path, required=True)

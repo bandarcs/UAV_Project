@@ -27,7 +27,7 @@ The project was developed in three versions; this is the structure of the final 
 | --- | --- |
 | Version 1 had no model for drones and helicopters | trained 4-class YOLO11n models in `weights/academic/` |
 | `validation_profiles.json` fingerprints matched no weights file | regenerated from the shipped weights; checked by a unit test |
-| Only `yolov8*.pt` files were discovered | all YOLO / RT-DETR file patterns |
+| Only `yolov8*.pt` files were discovered | YOLOv8, YOLO11 and YOLO26 file patterns |
 | Calibration and runtime measured different things | both measure the detector call only; frame time is logged separately |
 | Stride changes produced irregular gaps (`index % step`) | counter reset after every analysed frame |
 | No Apple-Silicon GPU support | CUDA → MPS → CPU |

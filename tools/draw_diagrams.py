@@ -1,3 +1,4 @@
+# أداة رسم المخططات: ترسم مخطط معمارية النظام ودورة التطوير ودورة حياة النموذج بصيغة SVG وPNG للتقرير.
 """Draw the project diagrams as SVG (sharp at any size) and PNG (for the report).
 
 Style follows the team's draw.io diagrams: Arial, bold labels, teal / blue / purple palette, large text.
@@ -27,6 +28,7 @@ AMBER = "#9a6a12"
 AMBER_FILL = "#fbf4e6"
 
 
+# أداة بسيطة لكتابة ملف SVG: مربعات، أشكال بيضاوية، معيّنات، أسهم ونصوص.
 class Svg:
     def __init__(self, w, h):
         self.w, self.h, self.parts = w, h, []
@@ -124,6 +126,7 @@ class Svg:
 
 
 # ----------------------------------------------------------------------------------------------
+# مخطط معمارية النظام.
 def architecture():
     """The UAV camera, the ground station (five automatic components in two rows) and the Admin who views the results."""
     s = Svg(2000, 960)
@@ -152,6 +155,7 @@ def architecture():
     s.save("System_Architecture")
 
 
+# مخطط دورة التطوير التي اتبعناها في كل نسخة.
 def development_cycle():
     """The cycle every version of the project followed, from data to results and back."""
     s = Svg(1800, 1010)
@@ -183,6 +187,7 @@ def development_cycle():
     s.save("Development_Cycle")
 
 
+# مخطط دورة حياة النموذج: البيانات ← التدريب ← التقييم ← التشغيل.
 def lifecycle():
     s = Svg(2000, 900)
     s.title("Machine-Learning Lifecycle", "Offline lab (top) produces what the runtime system (bottom) uses")

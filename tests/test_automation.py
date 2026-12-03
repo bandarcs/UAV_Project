@@ -1,3 +1,5 @@
+# اختبارات مدير النماذج: تتأكد أن اختيار النموذج وحجم الصورة وعدد الإطارات المتخطاة يتم بالشكل الصحيح
+# (بقيم وهمية، بدون تشغيل نموذج فعلي). التشغيل: python -m pytest tests
 """Policy checks do not measure detector accuracy."""
 import unittest
 from pathlib import Path

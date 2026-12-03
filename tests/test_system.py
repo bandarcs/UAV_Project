@@ -1,3 +1,5 @@
+# اختبارات أجزاء النظام الأساسية: المتتبّع (دمج المسارات المكررة وإخفاء التتبع الوهمي)، وحساب الدقة،
+# ومعرفة نوع الفيديو (عادي أو حراري)، والسياسة التكيفية، وربط ملف النموذج بنتائج التحقق ببصمته.
 """Checks for the main parts of the system: tracker, evaluator, modality, adaptive policy, validation matching."""
 import json
 import tempfile

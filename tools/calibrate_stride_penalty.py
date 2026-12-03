@@ -1,3 +1,5 @@
+# أداة قياس تكلفة تخطي الإطارات: على فيديوهات التحقق نحسب كم ينقص F1 عن كل إطار نتخطاه.
+# النتيجة (حوالي 3% لكل إطار) هي قيمة stride_penalty في config.py التي يستخدمها مدير النماذج.
 """Measure, on VALIDATION videos, how much accuracy is lost for every skipped frame. The result sets
 POLICY["stride_penalty"], the relative accuracy cost per skipped frame used by the live Model Manager.
 
@@ -29,6 +31,7 @@ from uav.evaluation import counts_at_threshold  # noqa: E402
 from uav.tracking import Tracker  # noqa: E402
 
 
+# تشغيل الكاشف على كل إطارات الفيديو مرة واحدة وحفظ النتائج.
 def detect_all(video, weights, size, device):
     det = Detector(str(weights), imgsz=size, device=device, conf=POLICY["confidence"])
     cap, out = cv2.VideoCapture(str(video)), []
@@ -41,6 +44,8 @@ def detect_all(video, weights, size, device):
     return out
 
 
+# محاكاة تحليل إطار واحد من كل stride إطار، مثل النظام تماماً: المتتبّع يتحدّث في الإطارات المحللة
+# ويتوقع في الإطارات المتخطاة.
 def simulate(dets, stride):
     tracker, preds = Tracker(), {}
     for i, (b, s, c) in enumerate(dets):
@@ -50,6 +55,7 @@ def simulate(dets, stride):
     return preds
 
 
+# لكل فيديو ولكل حجم صورة: حساب F1 عند تخطي 0 إلى 7 إطارات، ثم حساب متوسط الانخفاض لكل إطار متخطى.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--videos", nargs="+", required=True)
@@ -76,14 +82,14 @@ def main():
         for j in range(len(a.videos)):
             curve = np.array([by_k[str(k)][j] for k in ks])
             if curve[0] >= 0.3:
-                rel.append(float(-np.polyfit(ks, curve, 1)[0] / curve[0]))
+                rel.append(float(-np.polyfit(ks, curve, 1)[0] / curve[0]))  # ميل الخط المستقيم = الانخفاض النسبي لكل إطار متخطى.
     mean = {s: {k: float(np.mean(v)) for k, v in by_k.items()} for s, by_k in table.items()}
     res = dict(videos=[Path(v).stem for v in a.videos], weights=Path(a.weights).name,
                f1_by_size_and_stride_mean=mean, f1_by_size_and_stride_per_video=table,
                curves_used=len(rel), relative_loss_per_skipped_frame=float(np.mean(rel)),
                relative_loss_std=float(np.std(rel)),
                note="Validation videos only. Curves with F1 < 0.3 at stride 1 are left out (nothing to lose).")
-    (ROOT / "docs/stride_penalty.json").write_text(json.dumps(res, indent=1))
+    (ROOT / "docs/stride_penalty.json").write_text(json.dumps(res, indent=1))  # حفظ النتيجة في docs/stride_penalty.json.
     print(json.dumps({k: v for k, v in res.items() if not k.startswith("f1_by")}, indent=1))
 
 

@@ -10,7 +10,7 @@ written to `decisions.csv` with its reason. The Admin only views the results.
 | Sample frames | 3 frames at 10 %, 50 % and 90 % of the video (first 3 frames of a live stream) | — | `video.sample_video` |
 | Image quality | brightness, contrast, sharpness | marks low-visibility video | `video.frame_quality` |
 | Video type | mean colour saturation (thermal video is grey: saturation 0) | visible or infrared models only | `automation.detect_modality` |
-| Model discovery | every `weights/yolov8*.pt`, `yolo11*.pt`, `yolo26*.pt`, `rtdetr*.pt` and `weights/academic/*.pt` | class list and SHA-256 of each file | `automation.calibrate_models` |
+| Model discovery | every `weights/yolov8*.pt`, `yolo11*.pt`, `yolo26*.pt` and `weights/academic/*.pt` | class list and SHA-256 of each file | `automation.calibrate_models` |
 | Validation match | `docs/validation_profiles.json`, keyed by the weights' SHA-256 and input size | a result counts only for that exact file and size | `automation.validation_profiles` |
 | Calibration | detector time on this device, 6 frames per (weights, size), after a warm-up | — | `automation.calibrate_models` |
 | Starting configuration | class coverage first; recorded video: highest validated mAP50; live: validated accuracy × (1 − 0.03 × frames it would have to skip), using its measured speed | starting weights and size | `automation.select_profile` |
@@ -45,7 +45,7 @@ newest frame; frames that arrive while the detector is busy are counted as dropp
 
 ## 3. Detection and tracking
 
-* **Detector** (`detection.Detector`): Ultralytics YOLO / RT-DETR weights; model class names are mapped to
+* **Detector** (`detection.Detector`): Ultralytics YOLO weights; model class names are mapped to
   airplane, helicopter, drone, bird; class-agnostic NMS, so one object gets one box; optional CLAHE and
   SAHI-style tiling for tiny targets.
 * **Tracker** (`tracking.Tracker`): constant-velocity Kalman filter and two-stage association
