@@ -45,7 +45,7 @@ P, R and F1 at confidence 0.25. Visible videos at 640 px, infrared videos at 416
 | Video | Frames | Version 1 F1 | Version 2 F1 | Final P | Final R | Final F1 | Final mAP50 | FPS (CPU) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | V_AIRPLANE_003 | 327 | 0.295 | 0.796 | 0.982 | 0.979 | 0.980 | 0.970 | 12.5 |
-| V_HELICOPTER_022 | 303 | 0.000 | 0.799 | 0.832 | 0.901 | 0.865 | 0.881 | 13.0 |
+| V_HELICOPTER_022 | 303 | 0.000 | 0.799 | 0.822 | 0.901 | 0.860 | 0.881 | 13.0 |
 | V_DRONE_026 | 311 | 0.000 | 0.877 | 1.000 | 0.826 | 0.905 | 0.832 | 13.7 |
 | V_BIRD_001 | 305 | 0.000 | 0.000 | 0.205 | 0.102 | 0.136 | 0.106 | 14.2 |
 | IR_AIRPLANE_026 | 315 | no model | not run | 0.997 | 0.994 | 0.995 | 0.989 | 28.0 |
@@ -53,7 +53,7 @@ P, R and F1 at confidence 0.25. Visible videos at 640 px, infrared videos at 416
 | IR_DRONE_110 | 329 | no model | not run | 1.000 | 0.997 | 0.998 | 0.990 | 29.0 |
 | IR_BIRD_016 | 323 | no model | not run | 0.931 | 0.920 | 0.925 | 0.858 | 26.9 |
 
-Mean F1: visible 0.722, infrared 0.917.
+Mean F1: visible 0.720, infrared 0.917. Scored with the tracker that gives a returning object its old ID (December 2026); before that change the helicopter video gave P 0.832 and F1 0.865.
 
 ## Automatic versus fixed configuration (real-speed replay at 30 FPS, mean of 3 visible videos)
 

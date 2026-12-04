@@ -64,6 +64,7 @@ class Track:  # مسار جسم واحد.
     lost: int = 0  # عدد الإطارات المتتالية التي لم يُكتشف فيها.
     confirmed: bool = False  # لا يظهر إلا بعد اكتشافه مرتين، حتى لا تظهر كشوف عابرة خاطئة.
     matched_now: bool = True  # هل اكتُشف في الإطار الحالي.
+    last_box: np.ndarray = None  # آخر مربع اكتُشف فعلاً (للتعرّف على الجسم إذا رجع بعد اختفاء).
 
     @property  # تُقرأ مثل متغير.
     def cls(self):  # فئة المسار.
@@ -71,9 +72,9 @@ class Track:  # مسار جسم واحد.
 
 
 class Tracker:  # المتتبّع: يدير كل المسارات.
-    def __init__(self, high=0.5, low=0.1, iou_match=0.3, max_lost=30, min_hits=2, duplicate_ios=0.7):  # الإعدادات.
+    def __init__(self, high=0.5, low=0.1, iou_match=0.3, max_lost=150, min_hits=2, duplicate_ios=0.7):  # الإعدادات.
         self.high, self.low, self.iou_match = high, low, iou_match  # حد الكشف الواثق 50%، والضعيف 10%، وأقل تداخل للربط 30%.
-        self.max_lost, self.min_hits, self.duplicate_ios = max_lost, min_hits, duplicate_ios  # الحذف بعد 30 إطاراً، والتأكيد بعد كشفين، والتكرار عند 70%.
+        self.max_lost, self.min_hits, self.duplicate_ios = max_lost, min_hits, duplicate_ios  # الحذف بعد 150 إطاراً (5 ثواني)، والتأكيد بعد كشفين، والتكرار عند 70%.
         self.tracks = []  # المسارات الحالية.
         self.next_id = 1  # رقم التتبع القادم.
         self.total_created = 0  # عدد المسارات التي أُنشئت.
@@ -104,28 +105,60 @@ class Tracker:  # المتتبّع: يدير كل المسارات.
             t.kf.predict()  # نتوقع مكانه أولاً.
             t.matched_now = False  # لم يُربط بعد.
         hi, lo = scores >= self.high, (scores >= self.low) & (scores < self.high)  # كشوف واثقة (50% فأكثر) وضعيفة (10% إلى 50%).
-        m, ut, ud = self._assign(self.tracks, boxes[hi])  # المرحلة الأولى: الكشوف الواثقة.
+        recent = [t for t in self.tracks if t.lost <= 30]  # مسارات شفناها خلال آخر 30 إطاراً.
+        for t in self.tracks:  # المسارات المختفية من فترة أطول...
+            if t.lost > 30:  # ...ما تدخل المرحلتين الأولى والثانية،
+                t.lost += 1  # ...وتنتظر المرحلة الثالثة.
+        m, ut, ud = self._assign(recent, boxes[hi])  # المرحلة الأولى: الكشوف الواثقة.
         hi_idx = np.where(hi)[0]  # أرقام الكشوف الواثقة.
         for i, j in m:  # كل ربط.
-            self._hit(self.tracks[i], boxes[hi_idx[j]], scores[hi_idx[j]], cls[hi_idx[j]])  # نحدّث المسار.
-        rest = [self.tracks[i] for i in ut]  # المرحلة الثانية: المسارات التي لم تُربط...
+            self._hit(recent[i], boxes[hi_idx[j]], scores[hi_idx[j]], cls[hi_idx[j]])  # نحدّث المسار.
+        rest = [recent[i] for i in ut]  # المرحلة الثانية: المسارات التي لم تُربط...
         lo_idx = np.where(lo)[0]  # ...نحاول ربطها بالكشوف الضعيفة.
         m2, ut2, _ = self._assign(rest, boxes[lo])  # الربط.
         for i, j in m2:  # كل ربط.
             self._hit(rest[i], boxes[lo_idx[j]], scores[lo_idx[j]], cls[lo_idx[j]])  # نحدّث المسار.
         for i in ut2:  # مسارات لم تجد أي كشف.
             rest[i].lost += 1  # نزيد عداد الفقدان.
-        for j in ud:  # كشوف واثقة لم ترتبط بأي مسار = أجسام جديدة.
-            k = hi_idx[j]  # رقم الكشف.
-            self.tracks.append(Track(self.next_id, KalmanBox(boxes[k]), Counter({int(cls[k]): 1}), float(scores[k])))  # مسار جديد.
+        ud = self._reconnect([hi_idx[j] for j in ud], boxes, scores, cls)  # المرحلة الثالثة: جسم رجع بعد اختفاء ياخذ رقمه القديم.
+        for k in ud:  # كشوف واثقة ما ارتبطت بأي مسار = أجسام جديدة.
+            self.tracks.append(Track(self.next_id, KalmanBox(boxes[k]), Counter({int(cls[k]): 1}), float(scores[k]), last_box=boxes[k].copy()))  # مسار جديد.
             self.next_id += 1  # الرقم القادم.
             self.total_created += 1  # عدّ المسار.
         self._merge_duplicates()  # دمج المسارات المكررة على الجسم نفسه.
-        self.tracks = [t for t in self.tracks if t.lost <= self.max_lost]  # حذف المسارات المفقودة منذ أكثر من 30 إطاراً.
+        self.tracks = [t for t in self.tracks if t.lost <= self.max_lost]  # حذف المسارات المفقودة منذ أكثر من 150 إطاراً.
         return self.outputs()  # المسارات للرسم والحفظ.
+
+    def _reconnect(self, det_idx, boxes, scores, cls):  # جسم صغير أو مختفي لحظات: نربطه بالمسار القريب من آخر مكان شفناه فيه.
+        from scipy.optimize import linear_sum_assignment  # الطريقة الهنغارية لأفضل توزيع.
+
+        waiting = [t for t in self.tracks if not t.matched_now and t.last_box is not None]  # مسارات ما لقت كشف في هذا الإطار.
+        if not waiting or not det_idx:  # ما فيه شي نربطه.
+            return det_idx  # كل الكشوف أجسام جديدة.
+        old = np.array([t.last_box for t in waiting])  # آخر مكان لكل مسار.
+        new = boxes[det_idx]  # الكشوف الجديدة.
+        oc, nc = (old[:, :2] + old[:, 2:]) / 2, (new[:, :2] + new[:, 2:]) / 2  # مراكز المربعات.
+        dist = np.linalg.norm(oc[:, None] - nc[None], axis=2)  # المسافة بين كل مسار وكل كشف.
+        size = np.linalg.norm(old[:, 2:] - old[:, :2], axis=1)  # قطر مربع كل مسار.
+        lost = np.array([t.lost for t in waiting])  # كم إطار اختفى كل مسار.
+        gate = np.minimum(1.5 * size + 3.0 * lost, 150.0)[:, None]  # أبعد مسافة مقبولة: تكبر كل ما طال الاختفاء.
+        same = np.array([[t.cls == int(cls[k]) for k in det_idx] for t in waiting])  # نفس الفئة فقط.
+        ok = (dist <= gate) & same  # قريب ونفس الفئة.
+        r, c = linear_sum_assignment(np.where(ok, dist, 1e6))  # أقرب توزيع.
+        used = set()  # الكشوف اللي ارتبطت.
+        for i, j in zip(r, c):  # كل ربط.
+            if ok[i, j]:  # قريب ونفس الفئة.
+                t, k = waiting[i], det_idx[j]  # المسار والكشف.
+                if t.lost > 5:  # اختفى فترة: سرعته القديمة ما عادت صحيحة.
+                    t.kf = KalmanBox(boxes[k])  # نبدأ التوقع من مكانه الجديد.
+                    t.hits, t.confirmed = 0, False  # يرجع يظهر بعد كشفين، مثل أي جسم جديد، بس برقمه القديم.
+                self._hit(t, boxes[k], scores[k], cls[k])  # نفس الرقم القديم.
+                used.add(k)  # نعلّمه.
+        return [k for k in det_idx if k not in used]  # الباقي أجسام جديدة.
 
     def _hit(self, t, box, score, c):  # تحديث مسار وجد كشفاً.
         t.kf.update(box)  # تصحيح الموقع.
+        t.last_box = np.asarray(box, np.float32).copy()  # آخر مكان شفناه فيه.
         t.cls_votes[int(c)] += 1  # صوت للفئة.
         t.score, t.hits, t.lost, t.matched_now = float(score), t.hits + 1, 0, True  # الثقة، وعدد الكشوف، وتصفير الفقدان.
         t.confirmed = t.confirmed or t.hits >= self.min_hits  # يتأكد المسار بعد كشفين.

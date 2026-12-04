@@ -25,6 +25,18 @@ class TrackerTests(unittest.TestCase):  # المتتبّع.
             ids |= {o["id"] for o in out}  # نجمع الأرقام.
         self.assertEqual(ids, {1})  # رقم واحد فقط.
 
+    def test_object_that_disappears_and_returns_keeps_its_id(self):  # جسم يختفي ثانيتين ويرجع قريب من مكانه.
+        tr = Tracker()  # متتبّع جديد.
+        for k in range(10):  # يظهر 10 إطارات.
+            tr.update(np.array([box(100 + 2 * k, 50, 12, 12)]), np.array([0.9]), np.array([CLASS_ID["airplane"]]))  # طيارة صغيرة تتحرك.
+        for _ in range(60):  # يختفي 60 إطاراً (ثانيتين).
+            tr.update(np.zeros((0, 4)), np.zeros(0), np.zeros(0))  # ما فيه كشف.
+        ids = set()  # الأرقام بعد الرجوع.
+        for k in range(5):  # يرجع.
+            out = tr.update(np.array([box(150 + 2 * k, 52, 12, 12)]), np.array([0.9]), np.array([CLASS_ID["airplane"]]))  # قريب من آخر مكان.
+            ids |= {o["id"] for o in out}  # نجمع الأرقام.
+        self.assertEqual(ids, {1})  # نفس الرقم القديم.
+
     def test_duplicate_boxes_on_one_object_become_one_track(self):  # مربعان على الجسم نفسه.
         tr = Tracker()  # متتبّع جديد.
         for k in range(5):  # خمسة إطارات.
