@@ -15,7 +15,7 @@
 <text x="460" y="410" font-size="24">Video type, frame schedule, model and input size</text>
 <path d="M460 429V462" fill="none" stroke="#32645c" stroke-width="3.4" marker-end="url(#a)"/>
 <rect x="160" y="469" width="600" height="86" rx="10" fill="#f1f7f5" stroke="#32645c" stroke-width="3.4"/>
-<text x="460" y="523" font-size="31" font-weight="700">YOLO11n object detection</text>
+<text x="460" y="523" font-size="31" font-weight="700">Object detection (selected model)</text>
 <path d="M460 555V588" fill="none" stroke="#32645c" stroke-width="3.4" marker-end="url(#a)"/>
 <rect x="160" y="595" width="600" height="86" rx="10" fill="#f1f7f5" stroke="#32645c" stroke-width="3.4"/>
 <text x="460" y="632" font-size="31" font-weight="700">ByteTrack-style tracking</text>
@@ -23,6 +23,6 @@
 <path d="M460 681V714" fill="none" stroke="#32645c" stroke-width="3.4" marker-end="url(#a)"/>
 <rect x="160" y="721" width="600" height="86" rx="10" fill="#f1f7f5" stroke="#32645c" stroke-width="3.4"/>
 <text x="460" y="758" font-size="31" font-weight="700">Save and display results</text>
-<text x="460" y="788" font-size="24">Annotated video and CSV</text>
+<text x="460" y="788" font-size="24">Annotated video and result files</text>
 </g>
 </svg>
