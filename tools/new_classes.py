@@ -263,7 +263,7 @@ def train_classifier(device, epochs):  # تدريب نموذج التصنيف و
     data = PROCESSED / "affiliation"  # البيانات (مجلدات train و val و test، وداخل كل واحد مجلد لكل فئة).
     model = YOLO("yolo11n-cls.pt")  # نموذج تصنيف صغير مدرّب مسبقاً على ImageNet.
     started = time.time()  # البداية.
-    model.train(data=str(data), epochs=epochs, imgsz=224, batch=64, device=device, patience=10, seed=42,  # التدريب.
+    model.train(data=str(data), epochs=epochs, imgsz=224, batch=64, device=device, patience=10, seed=42, workers=2,  # التدريب.
                 project=str(ROOT / "runs" / "new_classes"), name="affiliation", exist_ok=True, verbose=False, plots=True)  # مكان الحفظ.
     hours = (time.time() - started) / 3600  # زمن التدريب.
     best = Path(model.trainer.save_dir) / "weights" / "best.pt"  # أفضل نموذج حسب التحقق.
@@ -297,7 +297,7 @@ def train_detector(device, epochs):  # تدريب الكاشف بست فئات �
     start = ROOT / "weights" / "academic" / "halmstad_visible_yolo11n.pt"  # نبدأ من نموذج المرحلة الأولى (يعرف الدرون والطير).
     model = YOLO(str(start) if start.exists() else "yolo11n.pt")  # إذا ما وُجد نبدأ من أوزان COCO.
     started = time.time()  # البداية.
-    model.train(data=str(data), epochs=epochs, imgsz=640, batch=16, device=device, patience=20, seed=42, cos_lr=True,  # التدريب.
+    model.train(data=str(data), epochs=epochs, imgsz=640, batch=16, device=device, patience=20, seed=42, cos_lr=True, workers=2,  # التدريب (عاملين فقط حتى لا تمتلئ الذاكرة).
                 project=str(ROOT / "runs" / "new_classes"), name="detector_v2", exist_ok=True, verbose=False, plots=True)  # مكان الحفظ.
     hours = (time.time() - started) / 3600  # الزمن.
     best = Path(model.trainer.save_dir) / "weights" / "best.pt"  # أفضل نموذج.
@@ -314,14 +314,17 @@ def train_detector(device, epochs):  # تدريب الكاشف بست فئات �
     return result  # النتيجة.
 
 
-def train(cls_epochs=40, det_epochs=80):  # تدريب النموذجين وحفظ النتائج.
+def train(cls_epochs=40, det_epochs=80, only=None):  # تدريب النموذجين (أو واحد منهما) وحفظ النتائج.
     import torch  # مكتبة PyTorch.
     device = 0 if torch.cuda.is_available() else "cpu"  # كرت الشاشة إذا موجود.
     log(f"Training on: {gpu_info()}")  # طباعة.
-    results = {"date": time.strftime("%Y-%m-%d %H:%M"), "device": gpu_info()}  # النتائج.
-    results["classifier"] = train_classifier(device, cls_epochs)  # التصنيف أولاً (أسرع).
-    RESULTS.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")  # حفظ مبدئي.
-    results["detector"] = train_detector(device, det_epochs)  # الكاشف.
+    results = json.loads(RESULTS.read_text(encoding="utf-8")) if RESULTS.exists() else {}  # نحتفظ بنتائج التدريب السابق.
+    results.update(date=time.strftime("%Y-%m-%d %H:%M"), device=gpu_info())  # التاريخ والجهاز.
+    if only in (None, "classifier"):  # تدريب التصنيف.
+        results["classifier"] = train_classifier(device, cls_epochs)  # التصنيف أولاً (أسرع).
+        RESULTS.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")  # حفظ مبدئي.
+    if only in (None, "detector"):  # تدريب الكاشف.
+        results["detector"] = train_detector(device, det_epochs)  # الكاشف.
     RESULTS.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")  # الحفظ النهائي.
     log(f"All results saved to {RESULTS}")  # طباعة.
     return results  # النتائج.
@@ -332,11 +335,12 @@ def main():  # قراءة الأمر.
     parser.add_argument("command", choices=["prepare", "train", "all"])  # الأمر.
     parser.add_argument("--cls-epochs", type=int, default=40)  # دورات التصنيف.
     parser.add_argument("--det-epochs", type=int, default=80)  # دورات الكاشف.
+    parser.add_argument("--only", choices=["classifier", "detector"])  # تدريب نموذج واحد فقط.
     args = parser.parse_args()  # القراءة.
     if args.command in ("prepare", "all"):  # التجهيز.
         prepare()  # تنزيل وتجهيز.
     if args.command in ("train", "all"):  # التدريب.
-        train(args.cls_epochs, args.det_epochs)  # تدريب وتقييم.
+        train(args.cls_epochs, args.det_epochs, args.only)  # تدريب وتقييم.
 
 
 if __name__ == "__main__":  # عند تشغيل الملف مباشرة.
