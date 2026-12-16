@@ -15,6 +15,7 @@ from .config import CLASSES, POLICY  # الفئات والإعدادات.
 from .datasets import find_labels, load_ground_truth  # قراءة ملصقات Halmstad.
 from .detection import Detector, load_model, select_device, sync_device  # الكاشف.
 from .evaluation import counts_at_threshold, evaluate_by_size, evaluate_detections  # حساب الدقة.
+from .live import LiveCamera  # كاميرا البث المباشر.
 from .tracking import Tracker  # المتتبّع.
 from .video import Monitor, VideoInfo, annotate_frame, brightness, read_frames, sample_video, video_capture, write_json  # أدوات الفيديو.
 
@@ -29,21 +30,26 @@ def code_fingerprint():  # بصمة لكود النظام تُكتب في الن
 
 
 def run(video, output, project_root, *, rate_limited=False, show=False, labels=None, device="auto",  # تحليل فيديو كامل.
-        fixed=None, slowdown=1.0, frame_transform=None, profiles=None):  # هذه الأربعة لتجربة الأتمتة فقط (tools/automation_experiment.py).
+        fixed=None, slowdown=1.0, frame_transform=None, profiles=None,  # هذه الأربعة لتجربة الأتمتة فقط (tools/automation_experiment.py).
+        camera=False, seconds=None):  # camera: المصدر بث مباشر وليس ملفاً، وseconds: مدة التشغيل (بدونها يستمر حتى يوقفه الأدمن).
     started = time.perf_counter()  # وقت البداية.
     output.mkdir(parents=True, exist_ok=False)  # مجلد جديد لكل تشغيل حتى لا تُكتب نتيجة فوق أخرى.
-    live = bool(rate_limited)  # True = تشغيل بسرعة الفيديو الحقيقية والأتمتة تتحكم في عدد الإطارات.
+    live = bool(rate_limited or camera)  # True = تشغيل بسرعة الفيديو الحقيقية والأتمتة تتحكم في عدد الإطارات.
     status = {"status": "initialising", "source": str(video), "policy": POLICY, "code_sha256": code_fingerprint(),  # ملخص التشغيل.
-              "accuracy_evaluated": False, "frame_policy": "adaptive_replay" if live else "all_recorded_frames"}  # طريقة التعامل مع الإطارات.
+              "accuracy_evaluated": False, "frame_policy": "live_newest_frame" if camera else "adaptive_replay" if live else "all_recorded_frames"}  # طريقة التعامل مع الإطارات.
     status_path = output / "summary.json"  # ملف الملخص.
     write_json(status_path, status)  # نكتبه من البداية ونحدّثه في كل مرحلة.
-    capture = writer = None  # الفيديو المقروء والفيديو الناتج (يُفتحان لاحقاً).
+    capture = writer = stream = None  # الفيديو المقروء والفيديو الناتج (يُفتحان لاحقاً).
     monitor = Monitor(show)  # نافذة العرض للأدمن (إذا طُلبت).
     counts = {"decoded_frames": 0, "analysed_frames": 0, "skipped_frames": 0, "detection_rows": 0}  # عدادات.
     try:  # أي خطأ يُكتب في الملخص.
-        with video_capture(video) as sample_capture:  # 1) قراءة الفيديو.
-            info = VideoInfo.from_capture(sample_capture)  # معلوماته.
-            samples, positions = sample_video(sample_capture, info.frames)  # ثلاث عيّنات.
+        if camera:  # 1) البث المباشر من الكاميرا.
+            stream = LiveCamera(video)  # فتح الكاميرا.
+            (info, samples), positions = stream.sample(), []  # معلوماتها وثلاث عيّنات.
+        else:  # ملف فيديو.
+            with video_capture(video) as sample_capture:  # قراءة الفيديو.
+                info = VideoInfo.from_capture(sample_capture)  # معلوماته.
+                samples, positions = sample_video(sample_capture, info.frames)  # ثلاث عيّنات.
         modality = detect_modality(samples)  # 2) عادي أو حراري.
         device = select_device(device)  # كرت الشاشة أو المعالج.
         status.update(sample_frames=positions, modality=modality, device=str(device),  # نحفظ ما عرفناه.
@@ -88,11 +94,15 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
         out_size = tuple(max(2, int(d * scale) // 2 * 2) for d in (info.width, info.height))  # أبعاد زوجية للفيديو الناتج.
         writer = cv2.VideoWriter(str(output / "annotated.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), info.fps, out_size)  # الفيديو الناتج.
         tracker = Tracker()  # متتبّع جديد لهذا الفيديو.
-        classifier = AffiliationClassifier.if_available(device)  # مصنّف مدني/عسكري (إذا كان مدرّباً).
+        classifier = None if camera else AffiliationClassifier.if_available(device)  # مصنّف مدني/عسكري (إذا كان مدرّباً).
         status["affiliation_classifier"] = str(classifier.weights) if classifier else None  # نسجّل هل استُخدم.
         preds, usage, frame_ms_all = {}, Counter(), []  # النتائج لكل إطار، وعداد الإعدادات، وأزمنة الإطارات.
         processing_started = time.perf_counter()  # بداية المعالجة.
-        capture = cv2.VideoCapture(str(video))  # نفتح الفيديو من جديد من أوله.
+        if camera:  # البث المباشر.
+            source = stream.frames(seconds)  # أحدث إطار دائماً، مع عدد الإطارات الساقطة قبله.
+        else:  # ملف فيديو.
+            capture = cv2.VideoCapture(str(video))  # نفتح الفيديو من جديد من أوله.
+            source = ((i, f, 0) for i, f in enumerate(read_frames(capture)))  # كل الإطارات بدون إسقاط.
         stopped_by_admin = False  # هل ضغط الأدمن Q.
         with ((output / "detections.csv").open("w", newline="", encoding="utf-8") as det_file,  # جدول الأجسام.
               (output / "frames.csv").open("w", newline="", encoding="utf-8") as frame_file):  # جدول الإطارات.
@@ -100,12 +110,15 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
             det_table.writerow(["frame", "time_seconds", "class", "affiliation", "confidence", "track_id", "predicted", "x1", "y1", "x2", "y2"])  # العناوين.
             frame_table.writerow(["frame", "analysed", "stride", "config", "clahe", "detections", "tracks", "detector_ms", "frame_ms"])  # العناوين.
             since_analysis = None  # عدد الإطارات منذ آخر إطار محلل.
-            for index, frame in enumerate(read_frames(capture)):  # الحلقة الرئيسية: إطار بعد إطار.
+            for index, frame, missed in source:  # الحلقة الرئيسية: إطار بعد إطار.
                 if frame_transform is not None:  # في تجربة الإضاءة المنخفضة.
                     frame = frame_transform(frame)  # نعتّم الإطار.
                 tick_frame = time.perf_counter()  # بداية هذا الإطار.
-                counts["decoded_frames"] += 1  # عدّ الإطار.
-                analysed = since_analysis is None or since_analysis + 1 >= policy.stride or not live  # هل نحلل هذا الإطار أم نتخطاه؟
+                counts["decoded_frames"] += 1 + missed  # عدّ الإطار والإطارات الساقطة قبله.
+                counts["skipped_frames"] += missed  # الساقطة تُحسب متخطاة.
+                for _ in range(min(missed, round(info.fps))):  # عن كل إطار سقط (بحد أقصى ثانية واحدة):
+                    tracker.predict_only()  # المتتبّع يحرّك الأجسام حتى يبقى رقم الجسم صحيحاً.
+                analysed = since_analysis is None or since_analysis + 1 >= policy.stride or not live or camera  # هل نحلل هذا الإطار أم نتخطاه؟
                 detector_ms, n_det = None, 0  # زمن الكشف وعدد الكشوف.
                 if analysed:  # 5) الكشف.
                     profile, clahe = policy.decide(index)  # قرار مدير النماذج: أي نموذج وأي حجم، وهل نحسّن الإضاءة.
@@ -136,13 +149,15 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
                     det_table.writerow([index, round(index / info.fps, 4), CLASSES[t["cls"]], t.get("affiliation", ""), round(float(t["score"]), 4),  # صف لكل جسم.
                                         t["id"], int(t["predicted"]), *[round(float(v), 1) for v in t["box"]]])  # رقمه ومربعه.
                 counts["detection_rows"] += len(tracks)  # عدد الصفوف.
-                preds[index] = (np.array([t["box"] for t in tracks], np.float32).reshape(-1, 4),  # حفظ النتائج لحساب الدقة.
-                                np.array([t["cls"] for t in tracks], int), np.array([t["score"] for t in tracks], np.float32))  # الفئات والثقة.
+                if not camera:  # البث المباشر ليس له ملصقات، وقد يستمر طويلاً فلا نملأ الذاكرة.
+                    preds[index] = (np.array([t["box"] for t in tracks], np.float32).reshape(-1, 4),  # حفظ النتائج لحساب الدقة.
+                                    np.array([t["cls"] for t in tracks], int), np.array([t["score"] for t in tracks], np.float32))  # الفئات والثقة.
                 fps_now = 1000 / np.mean(frame_ms_all[-20:]) if frame_ms_all else 0.0  # السرعة الحالية.
                 hud = (f"{config}{' +CLAHE' if clahe else ''} | {modality['modality']} | "  # نص شريط الحالة:
                        f"stride {policy.stride} | {fps_now:.1f} FPS | tracks {len(tracks)}")  # الإعداد والنوع والتخطي والسرعة.
                 image = annotate_frame(frame, out_size, tracks, hud, analysed)  # رسم المربعات وشريط الحالة.
-                writer.write(image)  # كتابة الإطار في الفيديو الناتج.
+                for _ in range(1 + min(missed, round(info.fps))):  # نكرر الإطار مكان الساقطة حتى تبقى مدة الفيديو صحيحة.
+                    writer.write(image)  # كتابة الإطار في الفيديو الناتج.
                 frame_ms = (time.perf_counter() - tick_frame) * 1000  # زمن الإطار كاملاً.
                 frame_ms_all.append(frame_ms)  # نحفظه.
                 frame_table.writerow([index, int(analysed), policy.stride, config, int(clahe), n_det, len(tracks),  # صف لكل إطار.
@@ -150,8 +165,8 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
                 if not monitor.show(image):  # نافذة الأدمن: Q يوقف.
                     stopped_by_admin = True  # الأدمن أوقف التشغيل.
                     break  # نخرج من الحلقة.
-                if counts["decoded_frames"] % 100 == 0:  # كل 100 إطار.
-                    print(f"Processed {counts['decoded_frames']}/{info.frames} frames", flush=True)  # طباعة التقدم.
+                if (counts["analysed_frames"] if camera else counts["decoded_frames"]) % 100 == 0:  # كل 100 إطار.
+                    print(f"Processed {counts['decoded_frames']}/{info.frames or 'live'} frames", flush=True)  # طباعة التقدم.
         elapsed = time.perf_counter() - processing_started  # زمن المعالجة.
         with (output / "decisions.csv").open("w", newline="", encoding="utf-8") as f:  # سجل قرارات مدير النماذج.
             table = csv.writer(f)  # أداة الكتابة.
@@ -165,8 +180,9 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
                       tracks_created=tracker.total_created, duplicate_tracks_merged=tracker.merged_duplicates,  # إحصائيات التتبع.
                       config_usage=dict(usage), runtime_decisions=len(policy.decisions), final_stride=policy.stride,  # إحصائيات الأتمتة.
                       affiliation_calls=classifier.calls if classifier else 0,  # كم مرة صنّفنا مدني/عسكري.
+                      stream_reconnects=stream.reconnects if stream else 0,  # كم مرة حاولنا إعادة الاتصال بالبث.
                       monitor_error=monitor.error, total_seconds=time.perf_counter() - started)  # أي خطأ في النافذة والزمن الكلي.
-        label_path = Path(labels) if labels else find_labels(Path(video))  # 9) ملف الملصقات (Halmstad: بجانب الفيديو).
+        label_path = None if camera else Path(labels) if labels else find_labels(Path(video))  # 9) ملف الملصقات (Halmstad: بجانب الفيديو).
         if label_path is not None:  # إذا وُجد تُحسب الدقة تلقائياً.
             status.update(evaluate_run(preds, load_ground_truth(label_path), label_path, output))  # حساب الدقة.
         write_json(status_path, status)  # حفظ الملخص النهائي.
@@ -177,6 +193,8 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
         write_json(status_path, status)  # نحفظ السبب.
         raise  # نرفع الخطأ للمستخدم.
     finally:  # في كل الأحوال.
+        if stream is not None:  # إذا كانت الكاميرا مفتوحة.
+            stream.close()  # نغلقها.
         if capture is not None:  # إذا كان الفيديو مفتوحاً.
             capture.release()  # نغلقه.
         if writer is not None:  # إذا كان الفيديو الناتج مفتوحاً.

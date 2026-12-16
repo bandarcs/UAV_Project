@@ -2,6 +2,7 @@
 # ثم يطبع ملخص النتيجة ويفتح الفيديو الناتج.
 #   python uav_project.py analyse <video.mp4>   تحليل كل إطارات فيديو محفوظ
 #   python uav_project.py replay <video.mp4>    تشغيل الفيديو بسرعته الحقيقية والأتمتة تقرر عدد الإطارات المحللة
+#   python uav_project.py live <source>         بث مباشر: رقم الكاميرا (0) أو رابط rtsp:// أو ملف يُشغّل كأنه كاميرا
 #   python uav_project.py                        قائمة تسأل عن الوضع ومسار الفيديو
 import argparse  # لقراءة الأوامر من سطر الأوامر.
 import json  # لطباعة الملخص.
@@ -12,6 +13,7 @@ from datetime import datetime  # لتسمية مجلد النتائج بالتا
 from pathlib import Path  # للتعامل مع المسارات.
 
 from uav.config import ROOT, VIDEO_EXTENSIONS  # مجلد المشروع وامتدادات الفيديو المقبولة.
+from uav.live import checked_source  # التحقق من مصدر البث.
 from uav.pipeline import run  # خط المعالجة.
 
 
@@ -23,10 +25,13 @@ def checked_video(value):  # تتأكد أن المسار ملف فيديو مو
 
 
 def menu_arguments():  # القائمة: تسأل المستخدم عن الوضع ومسار الفيديو.
-    print("\nUAV Project\n1. Analyse every frame of a recorded video\n2. Replay a video at its real speed (automatic frame skipping)")  # الخيارات.
-    choice = input("Choose 1 or 2: ").strip()  # اختيار المستخدم.
+    print("\nUAV Project\n1. Analyse every frame of a recorded video\n2. Replay a video at its real speed (automatic frame skipping)\n3. Live camera")  # الخيارات.
+    choice = input("Choose 1, 2 or 3: ").strip()  # اختيار المستخدم.
+    if choice == "3":  # البث المباشر.
+        camera = input("Camera number or stream link (Enter = 0): ").strip()  # مصدر البث.
+        return ["live", camera or "0", "--show"]  # بدون إجابة نستخدم الكاميرا رقم 0.
     if choice not in ("1", "2"):  # اختيار غير صحيح.
-        raise ValueError("Choose 1 or 2.")  # رسالة خطأ.
+        raise ValueError("Choose 1, 2 or 3.")  # رسالة خطأ.
     video = input("Enter a video path: ").strip().strip('"')  # مسار الفيديو.
     return ["analyse" if choice == "1" else "replay", video, "--show"]  # الأوامر، مع نافذة العرض.
 
@@ -45,18 +50,20 @@ def open_result(video):  # تفتح الفيديو الناتج ببرنامج �
 
 def main(argv=None):  # نقطة البداية.
     parser = argparse.ArgumentParser(description="Detect and track airplanes, helicopters, drones and birds in a video.")  # قارئ الأوامر.
-    parser.add_argument("mode", choices=["analyse", "replay"], help="analyse every frame, or replay at real speed")  # الوضع.
-    parser.add_argument("video", help="Video file")  # مسار الفيديو.
+    parser.add_argument("mode", choices=["analyse", "replay", "live"], help="analyse every frame, replay at real speed, or a live camera")  # الوضع.
+    parser.add_argument("video", help="Video file, or for live: camera number, stream link or video file")  # مسار الفيديو.
     parser.add_argument("--labels", type=Path, help="Halmstad *_LABELS.mat file (found automatically next to the video)")  # ملف الملصقات.
     parser.add_argument("--output-dir", type=Path, help="A new results folder")  # مجلد النتائج.
+    parser.add_argument("--seconds", type=float, help="Live only: stop after this many seconds")  # مدة البث.
     parser.add_argument("--show", action="store_true", help="Show the Admin window (Q stops, Space pauses)")  # نافذة العرض.
     parser.add_argument("--no-open", action="store_true", help="Do not open the annotated video at the end")  # عدم فتح الفيديو.
     args_list = list(sys.argv[1:] if argv is None else argv)  # الأوامر المكتوبة.
     try:  # أي خطأ يظهر كرسالة واضحة.
         args = parser.parse_args(args_list or menu_arguments())  # بدون أوامر تظهر القائمة.
-        video = checked_video(args.video)  # التحقق من الفيديو.
-        output = args.output_dir or ROOT / "runs" / f"{video.stem}_{args.mode}_{datetime.now():%Y%m%d_%H%M%S}"  # مجلد النتائج.
-        result = run(video, output, ROOT, rate_limited=args.mode == "replay", show=args.show, labels=args.labels)  # تشغيل خط المعالجة.
+        camera = args.mode == "live"  # هل المصدر بث مباشر.
+        video = checked_source(args.video) if camera else checked_video(args.video)  # التحقق من الفيديو.
+        output = args.output_dir or ROOT / "runs" / f"{'camera' if camera else video.stem}_{args.mode}_{datetime.now():%Y%m%d_%H%M%S}"  # مجلد النتائج.
+        result = run(video, output, ROOT, rate_limited=args.mode == "replay", show=args.show, labels=args.labels, camera=camera, seconds=args.seconds)  # تشغيل خط المعالجة.
     except (OSError, RuntimeError, ValueError) as error:  # خطأ متوقع.
         parser.exit(2, f"\n{error}\n")  # رسالة وخروج.
     except KeyboardInterrupt:  # المستخدم ضغط Ctrl+C.
