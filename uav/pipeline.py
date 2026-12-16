@@ -9,6 +9,7 @@ from pathlib import Path  # للتعامل مع المسارات.
 import cv2  # مكتبة OpenCV للفيديو.
 import numpy as np  # مكتبة المصفوفات.
 
+from .affiliation import AffiliationClassifier  # المرحلة الثانية: مدني أو عسكري.
 from .automation import AdaptivePolicy, calibrate_models, detect_modality, frame_stride, select_profile  # مدير النماذج.
 from .config import CLASSES, POLICY  # الفئات والإعدادات.
 from .datasets import find_labels, load_ground_truth  # قراءة ملصقات Halmstad.
@@ -87,6 +88,8 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
         out_size = tuple(max(2, int(d * scale) // 2 * 2) for d in (info.width, info.height))  # أبعاد زوجية للفيديو الناتج.
         writer = cv2.VideoWriter(str(output / "annotated.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), info.fps, out_size)  # الفيديو الناتج.
         tracker = Tracker()  # متتبّع جديد لهذا الفيديو.
+        classifier = AffiliationClassifier.if_available(device)  # مصنّف مدني/عسكري (إذا كان مدرّباً).
+        status["affiliation_classifier"] = str(classifier.weights) if classifier else None  # نسجّل هل استُخدم.
         preds, usage, frame_ms_all = {}, Counter(), []  # النتائج لكل إطار، وعداد الإعدادات، وأزمنة الإطارات.
         processing_started = time.perf_counter()  # بداية المعالجة.
         capture = cv2.VideoCapture(str(video))  # نفتح الفيديو من جديد من أوله.
@@ -94,7 +97,7 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
         with ((output / "detections.csv").open("w", newline="", encoding="utf-8") as det_file,  # جدول الأجسام.
               (output / "frames.csv").open("w", newline="", encoding="utf-8") as frame_file):  # جدول الإطارات.
             det_table, frame_table = csv.writer(det_file), csv.writer(frame_file)  # أدوات الكتابة.
-            det_table.writerow(["frame", "time_seconds", "class", "confidence", "track_id", "predicted", "x1", "y1", "x2", "y2"])  # العناوين.
+            det_table.writerow(["frame", "time_seconds", "class", "affiliation", "confidence", "track_id", "predicted", "x1", "y1", "x2", "y2"])  # العناوين.
             frame_table.writerow(["frame", "analysed", "stride", "config", "clahe", "detections", "tracks", "detector_ms", "frame_ms"])  # العناوين.
             since_analysis = None  # عدد الإطارات منذ آخر إطار محلل.
             for index, frame in enumerate(read_frames(capture)):  # الحلقة الرئيسية: إطار بعد إطار.
@@ -125,10 +128,12 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
                     since_analysis += 1  # نزيد العداد.
                     config = f"{Path(policy.current['weights']).name}@{policy.current['imgsz']}"  # الإعداد الحالي.
                     clahe = policy.clahe  # حالة التباين الحالية.
+                if classifier is not None:  # المرحلة الثانية: مدني أو عسكري للطيارات والهليكوبترات.
+                    classifier.update(frame, tracks, index)  # يضيف حقل affiliation لكل جسم.
                 policy.observe(index, detector_ms, tracks, brightness(frame))  # 7) مدير النماذج يراقب الزمن والحجم والثقة والإضاءة.
                 usage[config + ("+clahe" if clahe else "")] += 1  # عدد الإطارات لكل إعداد.
                 for t in tracks:  # 8) الحفظ.
-                    det_table.writerow([index, round(index / info.fps, 4), CLASSES[t["cls"]], round(float(t["score"]), 4),  # صف لكل جسم.
+                    det_table.writerow([index, round(index / info.fps, 4), CLASSES[t["cls"]], t.get("affiliation", ""), round(float(t["score"]), 4),  # صف لكل جسم.
                                         t["id"], int(t["predicted"]), *[round(float(v), 1) for v in t["box"]]])  # رقمه ومربعه.
                 counts["detection_rows"] += len(tracks)  # عدد الصفوف.
                 preds[index] = (np.array([t["box"] for t in tracks], np.float32).reshape(-1, 4),  # حفظ النتائج لحساب الدقة.
@@ -159,6 +164,7 @@ def run(video, output, project_root, *, rate_limited=False, show=False, labels=N
                       processing_seconds=elapsed, end_to_end_processing_fps=counts["decoded_frames"] / elapsed,  # الزمن والسرعة.
                       tracks_created=tracker.total_created, duplicate_tracks_merged=tracker.merged_duplicates,  # إحصائيات التتبع.
                       config_usage=dict(usage), runtime_decisions=len(policy.decisions), final_stride=policy.stride,  # إحصائيات الأتمتة.
+                      affiliation_calls=classifier.calls if classifier else 0,  # كم مرة صنّفنا مدني/عسكري.
                       monitor_error=monitor.error, total_seconds=time.perf_counter() - started)  # أي خطأ في النافذة والزمن الكلي.
         label_path = Path(labels) if labels else find_labels(Path(video))  # 9) ملف الملصقات (Halmstad: بجانب الفيديو).
         if label_path is not None:  # إذا وُجد تُحسب الدقة تلقائياً.

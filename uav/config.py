@@ -3,7 +3,7 @@ from pathlib import Path  # أداة للتعامل مع مسارات الملف
 
 ROOT = Path(__file__).resolve().parents[1]  # مجلد المشروع الرئيسي، تُبنى منه كل المسارات الأخرى.
 
-CLASSES = ["airplane", "helicopter", "drone", "bird"]  # الفئات الأربع، وترتيبها هو رقم الفئة داخل النماذج المدرّبة.
+CLASSES = ["airplane", "helicopter", "drone", "bird", "fixed_wing_uav", "cruise_missile"]  # الفئات الست، وترتيبها هو رقم الفئة داخل النماذج المدرّبة (الأربع الأولى من المرحلة الأولى).
 CLASS_ID = {name: index for index, name in enumerate(CLASSES)}  # قاموس يحوّل اسم الفئة إلى رقمها، مثلاً drone ← 2.
 
 TARGET_ALIASES = {  # أسماء أخرى للفئة نفسها في النماذج المختلفة، كلها تتحول إلى اسم موحّد.
@@ -11,7 +11,18 @@ TARGET_ALIASES = {  # أسماء أخرى للفئة نفسها في النما�
     "helicopter": {"helicopter", "chopper"},  # أسماء الهليكوبتر.
     "drone": {"drone", "uav", "quadcopter", "quadrotor"},  # أسماء الدرون.
     "bird": {"bird"},  # الطير له اسم واحد.
+    "fixed_wing_uav": {"fixedwinguav", "uavfixedwing", "fixedwing", "militaryuav"},  # المسيّرة ذات الجناح الثابت (طيارة بدون طيار).
+    "cruise_missile": {"cruisemissile", "missile"},  # صاروخ كروز.
 }  # نهاية القاموس.
+
+AFFILIATION = {  # إعدادات المرحلة الثانية: تصنيف الطيارة أو الهليكوبتر المكتشفة إلى مدني أو عسكري.
+    "weights": "weights/affiliation/affiliation_yolo11n_cls.pt",  # ملف نموذج التصنيف (يُنشأ بأمر التدريب).
+    "applies_to": {"airplane", "helicopter"},  # الفئات التي نصنّفها؛ المسيّرة والصاروخ عسكريان أصلاً.
+    "min_side_px": 32,  # إذا كان الجسم أصغر من 32 بكسل نكتب "غير محدد" بدل التخمين.
+    "min_confidence": 0.60,  # أقل ثقة نقبلها للتصنيف، وإلا "غير محدد".
+    "vote_frames": 15,  # نجمع نتيجة آخر 15 تصنيفاً لكل جسم متتبَّع ونأخذ الأغلبية حتى لا تتذبذب الكلمة.
+    "every_n_frames": 5,  # نصنّف الجسم مرة كل 5 إطارات محللة فقط لتوفير الوقت.
+}  # نهاية الإعدادات.
 
 POLICY = {  # إعدادات مدير النماذج (الأتمتة) التي يعتمد عليها في كل قرار.
     "max_analysis_fps": 30,  # أقصى عدد إطارات يحللها النظام في الثانية.
@@ -37,6 +48,8 @@ COLORS = {  # لون مربع كل فئة في الفيديو الناتج (بت
     "helicopter": (0, 170, 255),  # برتقالي.
     "drone": (80, 40, 235),  # أحمر.
     "bird": (90, 200, 40),  # أخضر.
+    "fixed_wing_uav": (200, 60, 200),  # بنفسجي.
+    "cruise_missile": (0, 0, 200),  # أحمر غامق.
 }  # نهاية الألوان.
 
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}  # امتدادات ملفات الفيديو المقبولة.

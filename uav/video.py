@@ -95,7 +95,9 @@ def annotate_frame(image, size, tracks, hud, analysed=True):  # ترسم نتي�
         else:  # مربع مكتشف.
             cv2.rectangle(image, (x1 - 1, y1 - 1), (x2 + 1, y2 + 1), (255, 255, 255), thick + 2, cv2.LINE_AA)  # إطار أبيض حتى يظهر على أي خلفية.
             cv2.rectangle(image, (x1, y1), (x2, y2), color, thick, cv2.LINE_AA)  # المربع بلون الفئة.
-        label = f"{name.capitalize()} {t['score']:.0%}  ID {t['id']}"  # النص، مثل: Drone 87%  ID 3
+        tag = {"civil": "Civil ", "military": "Military ", "unknown": "Unknown "}.get(t.get("affiliation", ""), "")  # مدني أو عسكري (إن وُجد).
+        shown = {"fixed_wing_uav": "Fixed-wing UAV", "cruise_missile": "Cruise Missile"}.get(name, name.capitalize())  # اسم الفئة للعرض.
+        label = f"{tag}{shown} {t['score']:.0%}  ID {t['id']}"  # النص، مثل: Military Airplane 87%  ID 3
         (tw, th), _ = cv2.getTextSize(label, font, fs, 1)  # حجم النص.
         pad = max(4, int(5 * scale))  # مسافة حول النص.
         top = y1 - th - 2 * pad if y1 - th - 2 * pad > 28 else y2 + 2  # النص فوق المربع، أو تحته إذا لم توجد مساحة.
