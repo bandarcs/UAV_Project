@@ -27,6 +27,9 @@ LOG_FILE = ROOT / "runs" / "new_classes" / "log.txt"  # سجل كل خطوة (ن
 
 MILITARY_REPO = "Ahnuf/Military_Aircraft_Detection_Classification_Image_Dataset"  # بيانات الطائرات العسكرية (87 نوعاً) مع صور طيارات مدنية.
 HELICOPTER_REPO = "dcskycam/helicopter-classification"  # صور هليكوبترات مدنية وعسكرية مقصوصة من كاميرا تصوّر السماء.
+FGVC_REPO = "Donghyun99/FGVC-Aircraft"  # بيانات FGVC-Aircraft: 10 آلاف صورة طائرات (أغلبها مدنية) مصنفة حسب الطراز.
+FGVC_NAMES = ['MD-11', 'BAE-125', 'C-130', 'DC-3', 'A300', 'SR-20', 'MD-80', 'DC-8', 'Falcon 2000', 'Boeing 757', 'Tu-134', 'Boeing 727', 'DR-400', 'Saab 2000', 'Spitfire', 'Il-76', 'ATR-42', 'Beechcraft 1900', 'DC-9', 'Embraer ERJ 145', 'Cessna Citation', 'A340', 'CRJ-200', 'Boeing 767', 'Tu-154', 'An-12', 'Boeing 747', 'EMB-120', 'Cessna 172', 'Fokker 50', 'Boeing 737', 'Embraer Legacy 600', 'BAE 146', 'Metroliner', 'Fokker 70', 'Yak-42', 'Saab 340', 'C-47', 'Global Express', 'Boeing 777', 'Cessna 208', 'F-16', 'DC-6', 'CRJ-700', 'F/A-18', 'Challenger 600', 'PA-28', 'Hawk T1', 'DH-82', 'A310', 'ATR-72', 'DHC-6', 'King Air', 'Boeing 707', 'A330', 'DHC-1', 'Fokker 100', 'L-1011', 'Dash 8', 'A380', 'Embraer E-Jet', 'Eurofighter Typhoon', 'MD-90', 'Boeing 717', 'Gulfstream', 'DC-10', 'Tornado', 'Dornier 328', 'Falcon 900', 'A320']  # أسماء الطرازات بترتيب أرقامها في البيانات.
+FGVC_MILITARY = {"C-130", "Spitfire", "Il-76", "An-12", "C-47", "F-16", "F/A-18", "Hawk T1", "Eurofighter Typhoon", "Tornado"}  # الطرازات العسكرية فيها.
 MISSILE_ROBOFLOW = ("soham-erande-gpvsc", "missiles-wwktr", 5)  # بيانات الصواريخ في Roboflow (تحتاج مفتاحاً مجانياً).
 
 # أرقام فئات بيانات الطائرات العسكرية كما في ملف README حقها.
@@ -165,6 +168,32 @@ def prepare_helicopters(raw, cls_dir, counts):  # بيانات DCSkyCam: هلي�
             counts[("bad", "images")] += 1  # نعدّها للتقرير.
 
 
+def prepare_fgvc(raw, cls_dir, counts):  # صور FGVC-Aircraft: الطائرة تملأ الصورة، فتشبه الصورة المقصوصة اللي يعطيها الكاشف.
+    import pyarrow.parquet as pq  # قراءة ملفات parquet.
+    from huggingface_hub import hf_hub_download  # التنزيل.
+    from PIL import Image  # الصور.
+    names = None  # أسماء الطرازات.
+    for split in ("train", "val", "test"):  # الأقسام الجاهزة في البيانات.
+        for part in ("00000", "00001"):  # كل قسم في ملفين.
+            path = hf_hub_download(FGVC_REPO, f"data/{split}-{part}-of-00002.parquet", repo_type="dataset",  # التنزيل.
+                                   local_dir=raw / FGVC_REPO.replace("/", "__"))  # مكانه.
+            table = pq.ParquetFile(path)  # الملف.
+            if names is None:  # أسماء الطرازات من وصف البيانات.
+                meta = json.loads((table.schema_arrow.metadata or {}).get(b"huggingface", b"{}"))  # الوصف.
+                names = meta.get("info", {}).get("features", {}).get("label", {}).get("names") or FGVC_NAMES  # القائمة.
+            for batch in table.iter_batches(batch_size=200, columns=["image", "label"]):  # 200 صورة كل مرة حتى لا تمتلئ الذاكرة.
+                for k, (img, label) in enumerate(zip(batch.column("image").to_pylist(), batch.column("label").to_pylist())):  # لكل صورة.
+                    group = "military_plane" if names[label] in FGVC_MILITARY else "civil_plane"  # مدني أو عسكري.
+                    if split == "train" and counts[(split, group)] >= CAP_TRAIN + 1700:  # حد التوازن.
+                        continue  # نتجاوز.
+                    image = Image.open(io.BytesIO(img["bytes"])).convert("RGB")  # فتح الصورة.
+                    image = image.crop((0, 0, image.width, image.height - 20))  # نشيل شريط حقوق الصورة (20 بكسل تحت).
+                    save_small(image, cls_dir / split / group / f"fgvc_{part}_{counts[(split, 'fgvc')]}.jpg")  # الحفظ.
+                    counts[(split, group)] += 1  # العدّ.
+                    counts[(split, "fgvc")] += 1  # رقم الصورة.
+    log(f"FGVC-Aircraft added: { {k: v for k, v in counts.items() if k[1] == 'fgvc'} }")  # طباعة.
+
+
 def prepare_missiles(raw, det_rows):  # صور الصواريخ من Roboflow (اختياري: يحتاج مفتاح ROBOFLOW_API_KEY المجاني).
     key = os.environ.get("ROBOFLOW_API_KEY")  # المفتاح.
     if not key:  # ما فيه مفتاح.
@@ -243,10 +272,11 @@ def prepare():  # تنزيل كل البيانات وتجهيز بيانات ا�
     log(f"Raw data folder: {raw}")  # طباعة.
     prepare_military(raw, cls_dir, det_rows, counts)  # الطائرات العسكرية والمدنية.
     prepare_helicopters(raw, cls_dir, counts)  # الهليكوبترات.
+    prepare_fgvc(raw, cls_dir, counts)  # طائرات مدنية مقصوصة (حتى لا يتعلم النموذج إن كل صورة كاملة = مدنية).
     missiles = prepare_missiles(raw, det_rows)  # الصواريخ (إذا فيه مفتاح).
     halmstad = add_halmstad(det_rows)  # بيانات المرحلة الأولى.
     det_stats = write_detector_dataset(det_rows, PROCESSED / "detector_v2")  # كتابة بيانات الكاشف.
-    summary = {"classifier_images": {f"{s}/{g}": n for (s, g), n in sorted(counts.items())},  # صور التصنيف لكل قسم وفئة.
+    summary = {"classifier_images": {f"{s}/{g}": n for (s, g), n in sorted(counts.items()) if g != "fgvc"},  # صور التصنيف لكل قسم وفئة.
                "detector": det_stats, "missile_images": missiles, "halmstad_images": halmstad, "raw_folder": str(raw)}  # الكاشف.
     (PROCESSED / "new_classes_data.json").write_text(json.dumps(summary, indent=2, default=dict), encoding="utf-8")  # الحفظ.
     log("Data ready: " + json.dumps(summary, default=dict))  # طباعة.

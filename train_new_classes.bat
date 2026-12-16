@@ -37,7 +37,7 @@ if errorlevel 1 (
   "%PY%" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128 >> "%SETUP_LOG%" 2>&1
 )
 echo Installing project libraries ...
-"%PY%" -m pip install -r requirements.txt huggingface_hub roboflow >> "%SETUP_LOG%" 2>&1
+"%PY%" -m pip install -r requirements.txt huggingface_hub roboflow pyarrow >> "%SETUP_LOG%" 2>&1
 "%PY%" -c "import torch; print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none (CPU)')" >> "%SETUP_LOG%" 2>&1
 echo [%date% %time%] setup done >> "%SETUP_LOG%"
 
